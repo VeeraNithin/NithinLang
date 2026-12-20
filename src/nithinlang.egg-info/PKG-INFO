@@ -1,6 +1,6 @@
 Metadata-Version: 2.4
 Name: nithinlang
-Version: 3.0.0
+Version: 3.0.1
 Summary: NithinLang V3.0: Neuro-Symbolic Verified Compiler — Multi-Lingual, Z3 Formal Verification, Self-Healing, C99/ESP32 & WebAssembly Codegen.
 Home-page: https://github.com/VeeraNithin/NithinLang
 Author: Veera Nithin (NGI Empire)
@@ -12,22 +12,40 @@ Classifier: Operating System :: OS Independent
 Requires-Python: >=3.9
 Description-Content-Type: text/markdown
 License-File: LICENSE
-Requires-Dist: llvmlite>=0.41.0
-Requires-Dist: numpy>=1.24.0
-Requires-Dist: pandas>=2.0.0
-Requires-Dist: scikit-learn>=1.3.0
-Requires-Dist: pygame-ce>=2.5.0
-Requires-Dist: requests>=2.31.0
-Requires-Dist: rich>=13.0.0
-Requires-Dist: click>=8.1.0
-Requires-Dist: llama-cpp-python>=0.2.0
 Requires-Dist: z3-solver>=4.12.0
+Requires-Dist: click>=8.1.0
+Requires-Dist: rich>=13.0.0
+Requires-Dist: requests>=2.31.0
+Provides-Extra: jit
+Requires-Dist: llvmlite>=0.41.0; extra == "jit"
+Provides-Extra: ml
+Requires-Dist: numpy>=1.24.0; extra == "ml"
+Requires-Dist: pandas>=2.0.0; extra == "ml"
+Requires-Dist: scikit-learn>=1.3.0; extra == "ml"
+Provides-Extra: game
+Requires-Dist: pygame-ce>=2.5.0; extra == "game"
+Provides-Extra: ai
+Requires-Dist: llama-cpp-python>=0.2.0; extra == "ai"
+Requires-Dist: ollama>=0.1.0; extra == "ai"
+Provides-Extra: dev
+Requires-Dist: pytest>=7.4.0; extra == "dev"
+Requires-Dist: black>=23.0.0; extra == "dev"
+Requires-Dist: mypy>=1.5.0; extra == "dev"
+Requires-Dist: flake8>=6.0.0; extra == "dev"
+Provides-Extra: all
+Requires-Dist: llvmlite>=0.41.0; extra == "all"
+Requires-Dist: numpy>=1.24.0; extra == "all"
+Requires-Dist: pandas>=2.0.0; extra == "all"
+Requires-Dist: scikit-learn>=1.3.0; extra == "all"
+Requires-Dist: pygame-ce>=2.5.0; extra == "all"
+Requires-Dist: llama-cpp-python>=0.2.0; extra == "all"
+Requires-Dist: ollama>=0.1.0; extra == "all"
 Dynamic: author
 Dynamic: home-page
 Dynamic: license-file
 Dynamic: requires-python
 
-# NithinLang v3.0.0 — The Neuro-Symbolic Verified Compiler
+# NithinLang v3.0.1 — The Neuro-Symbolic Verified Compiler
 
 **Zero-Cloud, Multi-Lingual, Formally-Verified Programming Language with Z3 Truth Layer, Self-Healing Repair, C99/ESP32 & Pure-Python WebAssembly (`.wasm`) Codegen**
 
@@ -70,8 +88,14 @@ NithinLang lets developers and AI agents write programs in **English**, **Telugu
 ### Install
 
 ```bash
-pip install -e .
+# Fast core install (Truth Layer Z3 verifier + Self-Healer + WASM/C99/ESP32 + Playground)
+pip install nithinlang
+
+# Full install with optional ML, 2D Game Engine, LLVM JIT, and Local AI extras
+pip install "nithinlang[all]"
 ```
+
+Optional extras can also be installed individually: `nithinlang[jit]`, `nithinlang[ml]`, `nithinlang[game]`, `nithinlang[ai]`.
 
 ### Verify Loop Invariants, Termination & Emit WebAssembly
 

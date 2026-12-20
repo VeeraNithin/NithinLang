@@ -121,13 +121,18 @@ else:
 if _CLICK:
 
     @click.group(invoke_without_command=True)
-    @click.version_option(__version__, "--version", "-V", prog_name="NithinLang")
+    @click.version_option(__version__, "--version", "-V", prog_name="NithinLang", message="%(prog)s v%(version)s")
     @click.pass_context
     def main(ctx: click.Context) -> None:
-        """NithinLang V1.5 — The Multi-Lingual Ecosystem."""
+        """NithinLang V3.0 — The Neuro-Symbolic Verified Compiler."""
         if ctx.invoked_subcommand is None:
             _print_banner()
             click.echo(ctx.get_help())
+
+    @main.command("version")
+    def cmd_version() -> None:
+        """Print the installed NithinLang version."""
+        click.echo(f"NithinLang v{__version__}")
 
     # =======================================================================
     # 1. RUN COMMAND

@@ -1,4 +1,4 @@
-# NithinLang v3.0.0 — The Neuro-Symbolic Verified Compiler
+# NithinLang v3.0.1 — The Neuro-Symbolic Verified Compiler
 
 **Zero-Cloud, Multi-Lingual, Formally-Verified Programming Language with Z3 Truth Layer, Self-Healing Repair, C99/ESP32 & Pure-Python WebAssembly (`.wasm`) Codegen**
 
@@ -41,8 +41,14 @@ NithinLang lets developers and AI agents write programs in **English**, **Telugu
 ### Install
 
 ```bash
-pip install -e .
+# Fast core install (Truth Layer Z3 verifier + Self-Healer + WASM/C99/ESP32 + Playground)
+pip install nithinlang
+
+# Full install with optional ML, 2D Game Engine, LLVM JIT, and Local AI extras
+pip install "nithinlang[all]"
 ```
+
+Optional extras can also be installed individually: `nithinlang[jit]`, `nithinlang[ml]`, `nithinlang[game]`, `nithinlang[ai]`.
 
 ### Verify Loop Invariants, Termination & Emit WebAssembly
 

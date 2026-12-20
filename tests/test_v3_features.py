@@ -27,8 +27,19 @@ REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 EXAMPLES_DIR = os.path.join(REPO_ROOT, "src", "nithinlang", "examples")
 
 
-def test_version_is_3_0_0():
-    assert __version__ == "3.0.0"
+def test_version_is_3_0_1():
+    assert __version__ == "3.0.1"
+
+
+def test_cli_version_subcommand_and_flag():
+    runner = CliRunner()
+    res_sub = runner.invoke(main, ["version"])
+    assert res_sub.exit_code == 0, res_sub.output
+    assert f"NithinLang v{__version__}" in res_sub.output
+
+    res_flag = runner.invoke(main, ["--version"])
+    assert res_flag.exit_code == 0, res_flag.output
+    assert f"NithinLang v{__version__}" in res_flag.output
 
 
 def test_while_loop_invariant_proved_and_failed():

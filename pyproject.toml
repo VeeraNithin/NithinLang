@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nithinlang"
-version = "3.0.0"
+version = "3.0.1"
 authors = [
   { name="Veera Nithin", email="nithinlang@opensource.dev" },
 ]
@@ -18,16 +18,26 @@ classifiers = [
     "Operating System :: OS Independent",
 ]
 dependencies = [
+    "z3-solver>=4.12.0",
+    "click>=8.1.0",
+    "rich>=13.0.0",
+    "requests>=2.31.0",
+]
+
+[project.optional-dependencies]
+jit = ["llvmlite>=0.41.0"]
+ml = ["numpy>=1.24.0", "pandas>=2.0.0", "scikit-learn>=1.3.0"]
+game = ["pygame-ce>=2.5.0"]
+ai = ["llama-cpp-python>=0.2.0", "ollama>=0.1.0"]
+dev = ["pytest>=7.4.0", "black>=23.0.0", "mypy>=1.5.0", "flake8>=6.0.0"]
+all = [
     "llvmlite>=0.41.0",
     "numpy>=1.24.0",
     "pandas>=2.0.0",
     "scikit-learn>=1.3.0",
     "pygame-ce>=2.5.0",
-    "requests>=2.31.0",
-    "rich>=13.0.0",
-    "click>=8.1.0",
     "llama-cpp-python>=0.2.0",
-    "z3-solver>=4.12.0"
+    "ollama>=0.1.0",
 ]
 
 [project.scripts]

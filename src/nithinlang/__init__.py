@@ -22,7 +22,7 @@ Usage:
 
 from __future__ import annotations
 
-__version__      = "3.0.0"
+__version__      = "3.0.1"
 __author__       = "NithinLang Contributors"
 __license__      = "Apache-2.0"
 __description__  = (

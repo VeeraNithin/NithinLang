@@ -29,6 +29,7 @@ src/nithinlang/dicts/__init__.py
 src/nithinlang/dicts/hindi.json
 src/nithinlang/dicts/telugu.json
 tests/test_dicts_and_cli.py
+tests/test_redteam_audit.py
 tests/test_truth_layer.py
 tests/test_v2_features.py
 tests/test_v3_features.py

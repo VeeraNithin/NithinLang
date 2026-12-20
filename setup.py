@@ -2,6 +2,7 @@
 from setuptools import setup, find_packages
 import os
 
+
 def read_long_description():
     here = os.path.abspath(os.path.dirname(__file__))
     readme_path = os.path.join(here, "README.md")
@@ -9,13 +10,14 @@ def read_long_description():
         with open(readme_path, "r", encoding="utf-8") as fh:
             return fh.read()
     return (
-        "NithinLang V1.5 — A revolutionary 100% Free, Open-Source, Zero-Cloud, "
-        "Multi-Lingual, Ultra-Fast Programming Language."
+        "NithinLang V3.0 — Neuro-Symbolic Verified Compiler: Multi-Lingual, "
+        "Z3 Formal Verification, Self-Healing, C99/ESP32 & WebAssembly Codegen."
     )
+
 
 setup(
     name="nithinlang",
-    version="3.0.0",
+    version="3.0.1",
     author="Veera Nithin (NGI Empire)",
     author_email="nithinlang@opensource.dev",
     license="Apache-2.0",
@@ -36,25 +38,29 @@ setup(
     include_package_data=True,
     python_requires=">=3.9",
     install_requires=[
-        "llvmlite>=0.41.0",
-        "numpy>=1.24.0",
-        "pandas>=2.0.0",
-        "scikit-learn>=1.3.0",
-        "pygame-ce>=2.5.0",
-        "requests>=2.31.0",
-        "rich>=13.0.0",
+        "z3-solver>=4.12.0",
         "click>=8.1.0",
-        "llama-cpp-python>=0.2.0", # Added for N-Loader
-        "z3-solver>=4.12.0", # Added for Truth Layer v1
+        "rich>=13.0.0",
+        "requests>=2.31.0",
     ],
     extras_require={
+        "jit": ["llvmlite>=0.41.0"],
+        "ml": ["numpy>=1.24.0", "pandas>=2.0.0", "scikit-learn>=1.3.0"],
+        "game": ["pygame-ce>=2.5.0"],
+        "ai": ["llama-cpp-python>=0.2.0", "ollama>=0.1.0"],
         "dev": [
             "pytest>=7.4.0",
             "black>=23.0.0",
             "mypy>=1.5.0",
             "flake8>=6.0.0",
         ],
-        "ai": [
+        "all": [
+            "llvmlite>=0.41.0",
+            "numpy>=1.24.0",
+            "pandas>=2.0.0",
+            "scikit-learn>=1.3.0",
+            "pygame-ce>=2.5.0",
+            "llama-cpp-python>=0.2.0",
             "ollama>=0.1.0",
         ],
     },
