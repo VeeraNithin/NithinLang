@@ -1,12 +1,13 @@
 Metadata-Version: 2.4
 Name: nithinlang
-Version: 1.5.0
-Summary: NithinLang V1.5: Zero-Cloud, Multi-Lingual, LLVM-Powered Programming Language.
+Version: 3.0.0
+Summary: NithinLang V3.0: Neuro-Symbolic Verified Compiler — Multi-Lingual, Z3 Formal Verification, Self-Healing, C99/ESP32 & WebAssembly Codegen.
 Home-page: https://github.com/VeeraNithin/NithinLang
 Author: Veera Nithin (NGI Empire)
 Author-email: Veera Nithin <nithinlang@opensource.dev>
+License: Apache-2.0
 Classifier: Programming Language :: Python :: 3
-Classifier: License :: OSI Approved :: MIT License
+Classifier: License :: OSI Approved :: Apache Software License
 Classifier: Operating System :: OS Independent
 Requires-Python: >=3.9
 Description-Content-Type: text/markdown
@@ -20,9 +21,99 @@ Requires-Dist: requests>=2.31.0
 Requires-Dist: rich>=13.0.0
 Requires-Dist: click>=8.1.0
 Requires-Dist: llama-cpp-python>=0.2.0
+Requires-Dist: z3-solver>=4.12.0
 Dynamic: author
 Dynamic: home-page
 Dynamic: license-file
 Dynamic: requires-python
 
-# NithinLang
+# NithinLang v3.0.0 — The Neuro-Symbolic Verified Compiler
+
+**Zero-Cloud, Multi-Lingual, Formally-Verified Programming Language with Z3 Truth Layer, Self-Healing Repair, C99/ESP32 & Pure-Python WebAssembly (`.wasm`) Codegen**
+
+NithinLang lets developers and AI agents write programs in **English**, **Telugu**, or **Hindi**, mathematically prove safety, loop invariants, termination, and 32/64-bit overflow freedom in milliseconds using **Z3**, auto-heal failing contracts (`nithin heal`), certify proofs with tamper-evident **SHA-256 certificates**, and compile directly to **C99**, **Arduino/ESP32**, or **WebAssembly (`.wasm`)**—cross-platform on Windows, Linux, and macOS.
+
+---
+
+## What's New in v3.0.0
+
+- **Inductive `while`-Loop Invariant & Termination (`decreases`) Proofs**:
+  - Proves base case, inductive step, and strict non-negative variant decrease (`decreases` / `taggutundi` / `ghatata`) to rule out infinite loops mathematically.
+- **Hardware Fixed-Width `BitVec` Mode (`--bitvec 32|64`)**:
+  - Detects signed 32-bit / 64-bit overflow, underflow, negation overflow, and `INT_MIN / -1` with exact counterexamples.
+- **Zero-Dependency WebAssembly Binary Compiler (`nithin emit-wasm`)**:
+  - Compiles verified `.nl` functions directly into spec-compliant WebAssembly 1.0 `.wasm` bytes in pure Python (`clang`/`emcc` not required).
+- **Closed-Loop Self-Healing Verifier (`nithin heal`)**:
+  - Automatically synthesizes missing `requires` preconditions (`--strategy contract`) or defensive guards (`--strategy code`) from Z3 counterexamples and only accepts repairs that pass `TruthVerifier`.
+- **Interactive Browser Proof & WASM Playground (`nithin playground`)**:
+  - Local zero-dependency web IDE on `http://127.0.0.1:8765` with live Z3 verification, one-click Auto-Heal, C99/ESP32 preview, and in-browser `WebAssembly.instantiate(...)` execution.
+
+---
+
+## How NithinLang Compares
+
+| Capability | Traditional Unit Tests | Anthropic Rattle (Preview) | NithinLang v3.0.0 |
+|---|---|---|---|
+| Exhaustive input proofs (not just sample tests) | No (samples only) | Yes | Yes (Z3 SMT) |
+| Multilingual contracts (English / Telugu / Hindi) | No | No (English/Rust-like) | Yes |
+| Inductive `while` invariants + `decreases` termination | No | Partial / Research | Yes |
+| Fixed-width 32/64-bit overflow proofs (`--bitvec`) | Runtime UB / wrap | Yes | Yes |
+| Closed-loop self-healing (`nithin heal`) | No | No | Yes (offline + optional LLM) |
+| Cross-platform (Windows / Linux / macOS) | Yes | x86-focused preview | Yes |
+| Verified targets | Host runtime | Native x86 | Python/LLVM JIT, C99, ESP32, `.wasm` |
+| Tamper-evident `.proof.json` certificates | No | No | Yes (SHA-256) |
+
+---
+
+## Quick Start
+
+### Install
+
+```bash
+pip install -e .
+```
+
+### Verify Loop Invariants, Termination & Emit WebAssembly
+
+```bash
+# Verify inductive loop invariants & termination in Telugu
+nithin verify src/nithinlang/examples/verified_loop_proof.nl
+
+# Check for 32-bit signed integer overflow / underflow
+nithin verify src/nithinlang/examples/verified_esp32_motor.nl --bitvec 32
+
+# Auto-heal a buggy file until Z3 reports ✓ PROVED
+nithin heal src/nithinlang/examples/verified_bug_demo.nl --strategy contract
+
+# Compile verified functions to standalone .wasm or ESP32 header
+nithin emit-wasm src/nithinlang/examples/verified_loop_proof.nl
+nithin emit-c src/nithinlang/examples/verified_esp32_motor.nl --esp32
+
+# Export & verify a tamper-evident SHA-256 proof certificate
+nithin verify src/nithinlang/examples/verified_loop_proof.nl --cert
+nithin verify src/nithinlang/examples/verified_loop_proof.nl --check-cert src/nithinlang/examples/verified_loop_proof.nl.proof.json
+
+# Launch the interactive browser Proof & WASM Playground
+nithin playground
+```
+
+---
+
+## Contract Keywords
+
+| Meaning | English | Telugu | Hindi |
+|---|---|---|---|
+| Precondition | `requires` | `avasaram` | `shart` |
+| Postcondition | `ensures` | `haami` | `vaada` |
+| Invariant | `invariant` | `sthiram` | `niyam` |
+| Termination Variant | `decreases` | `taggutundi` | `ghatata` |
+
+---
+
+## Running Tests
+
+```bash
+pytest -v
+```
+
+Licensed under the **Apache License 2.0** (see [LICENSE](LICENSE)).

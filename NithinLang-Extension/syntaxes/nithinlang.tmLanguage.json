@@ -2,6 +2,7 @@
     "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmLanguage.json",
     "name": "NithinLang",
     "patterns": [
+        { "include": "#contracts" },
         { "include": "#keywords" },
         { "include": "#strings" },
         { "include": "#comments" },
@@ -9,6 +10,12 @@
         { "include": "#numbers" }
     ],
     "repository": {
+        "contracts": {
+            "patterns": [{
+                "name": "keyword.control.contract.nl",
+                "match": "\\b(requires|ensures|invariant|decreases|avasaram|haami|sthiram|taggutundi|shart|vaada|niyam|ghatata)\\b"
+            }]
+        },
         "keywords": {
             "patterns": [{
                 "name": "keyword.control.nl",

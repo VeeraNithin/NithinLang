@@ -1,32 +1,13 @@
 # src/nithinlang/compiler.py
 """
-NithinLang Compiler & Execution Engine
-========================================
+NithinLang Compiler & Execution Engine (V3.0 Giga Edition)
+==========================================================
 Architecture
 ------------
 NithinLang uses a two-tier execution strategy for maximum speed:
 
-Tier 1 — LLVM JIT (via llvmlite):
-  Pure numeric / array-heavy functions detected in the AST are compiled
-  to native machine code using llvmlite's LLVM IR builder.  This gives
-  C++-level throughput for hot numeric loops.
-
-Tier 2 — Optimised CPython Bytecode:
-  All other code is compiled to Python bytecode with a custom set of
-  peephole optimisations applied to the AST (constant folding, dead-code
-  elimination, loop unrolling for small ranges) before calling compile().
-
-The two tiers are transparent to the user: the compiler analyses each
-top-level function/block and routes it to the appropriate tier.
-
-LLVM IR generation details
---------------------------
-We use llvmlite's IRBuilder to generate LLVM IR for:
-  - Arithmetic-only functions with scalar int/float arguments
-  - Tight for-loops over ranges (converted to LLVM loop + phi nodes)
-  - NumPy-style vector operations (mapped to LLVM vector types)
-
-Non-numeric code falls back to CPython execution automatically.
+Tier 1 — LLVM JIT (via llvmlite)
+Tier 2 — Optimised CPython Bytecode
 """
 
 from __future__ import annotations
@@ -35,13 +16,9 @@ import ast
 import sys
 import time
 import ctypes
-import struct
-import types
-import dis
-import textwrap
 import traceback
 import re
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional
 
 # llvmlite — graceful degradation if not installed
 try:
@@ -57,6 +34,13 @@ from nithinlang.ml_ds_engine import MLDSEngine
 from nithinlang.game_engine  import GameEngine
 from nithinlang.ai_engine    import AIEngine
 
+# N-Loader for V2 Offline AI
+try:
+    from nithinlang.n_loader import NLoader
+    _NLOADER_AVAILABLE = True
+except ImportError:
+    _NLOADER_AVAILABLE = False
+
 
 # ---------------------------------------------------------------------------
 # LLVM initialisation (once per process)
@@ -64,11 +48,10 @@ from nithinlang.ai_engine    import AIEngine
 
 _LLVM_BACKING = None
 if _LLVM_AVAILABLE:
-   #llvm.initialize()
     llvm.initialize_native_target()
     llvm.initialize_native_asmprinter()
     _LLVM_TARGET    = llvm.Target.from_default_triple()
-    _LLVM_TM        = _LLVM_TARGET.create_target_machine(opt=3)  # -O3 equivalent
+    _LLVM_TM        = _LLVM_TARGET.create_target_machine(opt=3)
     _backing_module = llvm.parse_assembly("")
     _LLVM_BACKING   = llvm.create_mcjit_compiler(_backing_module, _LLVM_TM)
 
@@ -78,18 +61,6 @@ if _LLVM_AVAILABLE:
 # ---------------------------------------------------------------------------
 
 class _ASTOptimiser(ast.NodeTransformer):
-    """
-    Applies AST-level optimisations before CPython bytecode compilation:
-
-    1. Constant Folding — evaluate constant binary / unary expressions
-       at compile time.
-    2. Dead-Code Elimination — remove `if False:` / `if True:` branches.
-    3. Loop Unrolling — unroll `for i in range(N):` where N <= 8 and the
-       body contains no `break`/`continue`/`return`.
-    """
-
-    # ── Constant Folding ──────────────────────────────────────────────────
-
     def visit_BinOp(self, node: ast.BinOp) -> ast.AST:
         self.generic_visit(node)
         if isinstance(node.left, ast.Constant) and isinstance(node.right, ast.Constant):
@@ -110,25 +81,17 @@ class _ASTOptimiser(ast.NodeTransformer):
                 pass
         return node
 
-    # ── Dead-Code Elimination ─────────────────────────────────────────────
-
     def visit_If(self, node: ast.If) -> ast.AST:
         self.generic_visit(node)
         if isinstance(node.test, ast.Constant):
             if node.test.value:
-                # `if True:` — keep body, drop orelse
                 return node.body  # type: ignore[return-value]
             else:
-                # `if False:` — keep orelse (may be empty)
                 return node.orelse if node.orelse else []  # type: ignore[return-value]
         return node
 
-    # ── Loop Unrolling ────────────────────────────────────────────────────
-
     def visit_For(self, node: ast.For) -> ast.AST:
         self.generic_visit(node)
-
-        # Check: `for <name> in range(<int_literal>):`
         if (
             isinstance(node.iter, ast.Call)
             and isinstance(node.iter.func, ast.Name)
@@ -145,15 +108,12 @@ class _ASTOptimiser(ast.NodeTransformer):
             var_name = node.target.id
             unrolled : List[ast.stmt] = []
             for i in range(n):
-                # Replace each occurrence of `var_name` with the literal `i`
                 const_node = ast.Constant(value=i)
                 for stmt in node.body:
                     new_stmt = _substitute_name(stmt, var_name, const_node)
                     unrolled.append(new_stmt)
             return unrolled  # type: ignore[return-value]
-
         return node
-
 
 def _eval_binop(op: ast.operator, left: Any, right: Any) -> Any:
     ops: Dict[type, Callable] = {
@@ -175,7 +135,6 @@ def _eval_binop(op: ast.operator, left: Any, right: Any) -> Any:
         raise ValueError(f"Unsupported op {op}")
     return fn(left, right)
 
-
 def _eval_unaryop(op: ast.unaryop, val: Any) -> Any:
     ops: Dict[type, Callable] = {
         ast.USub  : lambda v: -v,
@@ -188,117 +147,125 @@ def _eval_unaryop(op: ast.unaryop, val: Any) -> Any:
         raise ValueError(f"Unsupported unary op {op}")
     return fn(val)
 
-
 def _contains_flow_control(stmts: List[ast.stmt]) -> bool:
-    """Return True if any stmt in the list is Break/Continue/Return."""
     for s in stmts:
         for node in ast.walk(s):
             if isinstance(node, (ast.Break, ast.Continue, ast.Return)):
                 return True
     return False
 
-
-def _substitute_name(
-    node: ast.AST,
-    name: str,
-    replacement: ast.AST,
-) -> ast.AST:
-    """Deep-copy a node, replacing all Name(id=name) with replacement."""
+def _substitute_name(node: ast.AST, name: str, replacement: ast.AST) -> ast.AST:
     import copy
     node_copy = copy.deepcopy(node)
-
     class _Subst(ast.NodeTransformer):
         def visit_Name(self, n: ast.Name) -> ast.AST:
             if n.id == name:
                 return ast.copy_location(replacement, n)
             return n
-
     return _Subst().visit(node_copy)
-
 
 # ---------------------------------------------------------------------------
 # LLVM JIT tier
 # ---------------------------------------------------------------------------
 
+def _is_contract_marker_stmt(stmt: ast.stmt) -> bool:
+    """Return True if stmt is an __nl_requires__/__nl_ensures__/__nl_invariant__/__nl_decreases__ call."""
+    return (
+        isinstance(stmt, ast.Expr)
+        and isinstance(stmt.value, ast.Call)
+        and isinstance(stmt.value.func, ast.Name)
+        and stmt.value.func.id in ("__nl_requires__", "__nl_ensures__", "__nl_invariant__", "__nl_decreases__")
+    )
+
+
+class _ContractRuntimeTransformer(ast.NodeTransformer):
+    """Rewrite __nl_*__ markers into runtime assertions when runtime_checks=True."""
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> ast.AST:
+        ensures_exprs: List[str] = []
+        new_body: List[ast.stmt] = []
+        for stmt in node.body:
+            if _is_contract_marker_stmt(stmt):
+                call = stmt.value  # type: ignore[attr-defined]
+                fname = call.func.id  # type: ignore[attr-defined]
+                if call.args and isinstance(call.args[0], ast.Constant) and isinstance(call.args[0].value, str):
+                    expr_str = call.args[0].value
+                    if fname in ("__nl_requires__", "__nl_invariant__"):
+                        test_ast = ast.parse(expr_str, mode="eval").body
+                        assert_node = ast.Assert(
+                            test=test_ast,
+                            msg=ast.Constant(value=f"Contract failed ({fname[5:-2]}): {expr_str}"),
+                        )
+                        new_body.append(ast.copy_location(assert_node, stmt))
+                        continue
+                    elif fname == "__nl_ensures__":
+                        ensures_exprs.append(expr_str)
+                        continue
+                    elif fname == "__nl_decreases__":
+                        continue
+            new_body.append(stmt)
+
+        node.body = new_body
+        if ensures_exprs:
+            node = self._inject_ensures(node, ensures_exprs)
+        return self.generic_visit(node)
+
+    @staticmethod
+    def _inject_ensures(func_def: ast.FunctionDef, ensures_exprs: List[str]) -> ast.FunctionDef:
+        class _ReturnRewriter(ast.NodeTransformer):
+            def visit_FunctionDef(self, inner: ast.FunctionDef) -> ast.AST:
+                return inner  # Do not rewrite nested functions
+
+            def visit_Return(self, ret: ast.Return) -> Any:
+                stmts: List[ast.stmt] = []
+                val_node = ret.value if ret.value is not None else ast.Constant(value=None)
+                assign = ast.Assign(
+                    targets=[ast.Name(id="result", ctx=ast.Store())],
+                    value=val_node,
+                )
+                stmts.append(ast.copy_location(assign, ret))
+                for expr_str in ensures_exprs:
+                    test_ast = ast.parse(expr_str, mode="eval").body
+                    assert_node = ast.Assert(
+                        test=test_ast,
+                        msg=ast.Constant(value=f"Contract failed (ensures): {expr_str}"),
+                    )
+                    stmts.append(ast.copy_location(assert_node, ret))
+                stmts.append(ast.copy_location(ast.Return(value=ast.Name(id="result", ctx=ast.Load())), ret))
+                return stmts
+
+        return _ReturnRewriter().visit(func_def)
+
+
 class _LLVMFunctionBuilder:
-    """
-    Detects whether a Python AST FunctionDef can be compiled entirely to
-    LLVM IR and, if so, builds the IR and returns a callable cfunc.
-
-    Supported subset:
-      - Arguments: int or float only (type annotations required)
-      - Body: assignments, arithmetic binary ops, return
-      - No Python-specific types, containers, or calls
-
-    If the function is not suitable, returns None (fall back to CPython).
-    """
-
-    _ARITH_OPS: Dict[type, str] = {
-        ast.Add     : "add",
-        ast.Sub     : "sub",
-        ast.Mult     : "mult",
-        ast.Div     : "fdiv",
-        ast.FloorDiv: "sdiv",
-        ast.Mod     : "srem",
-        ast.Pow     : "__pow__",   # handled specially
-    }
-
-    def try_build(
-        self,
-        func_def : ast.FunctionDef,
-    ) -> Optional[Callable]:
-        """
-        Attempt LLVM compilation of func_def.
-
-        Returns:
-            A Python callable wrapping the JIT-compiled native function,
-            or None if the function cannot be handled by the LLVM tier.
-        """
+    def try_build(self, func_def : ast.FunctionDef) -> Optional[Callable]:
         if not _LLVM_AVAILABLE:
             return None
-
-        # ── Determine argument types from annotations ──────────────────────
         arg_types = self._extract_arg_types(func_def)
-        if arg_types is None:
-            return None   # non-numeric or unannotated args
-
+        if arg_types is None: return None   
         ret_type = self._extract_ret_type(func_def)
-        if ret_type is None:
-            return None
+        if ret_type is None: return None
 
-        # ── Build LLVM IR ──────────────────────────────────────────────────
         try:
             ir_mod   = ll.Module(name=func_def.name)
             ll_types = [self._py_to_ll_type(t) for t in arg_types]
             ll_ret   = self._py_to_ll_type(ret_type)
-
             fn_type  = ll.FunctionType(ll_ret, ll_types)
             fn       = ll.Function(ir_mod, fn_type, name=func_def.name)
-
             block    = fn.append_basic_block(name="entry")
             builder  = ll.IRBuilder(block)
-
-            # Map argument names → LLVM values
             env: Dict[str, Any] = {}
             for py_arg, ll_arg in zip(func_def.args.args, fn.args):
                 ll_arg.name   = py_arg.arg
                 env[py_arg.arg] = ll_arg
 
-            # Compile body
-            ret_val = self._compile_stmts(
-                func_def.body, builder, env, ll_ret, fn
-            )
-            if ret_val is None:
-                return None
-
+            ret_val = self._compile_stmts(func_def.body, builder, env, ll_ret, fn)
+            if ret_val is None: return None
             builder.ret(ret_val)
 
-            # ── JIT compile ────────────────────────────────────────────────
             ir_str  = str(ir_mod)
             mod     = llvm.parse_assembly(ir_str)
             mod.verify()
-
-            # Optimise with LLVM pass manager (-O3)
             pmb = llvm.create_pass_manager_builder()
             pmb.opt_level = 3
             pm  = llvm.create_module_pass_manager()
@@ -308,41 +275,27 @@ class _LLVMFunctionBuilder:
             engine  = llvm.create_mcjit_compiler(mod, _LLVM_TM)
             engine.finalize_object()
             engine.run_static_constructors()
-
             fn_ptr  = engine.get_function_address(func_def.name)
 
-            # Wrap in ctypes callable
             c_types = [self._py_to_ctype(t) for t in arg_types]
             c_ret   = self._py_to_ctype(ret_type)
             cfunc   = ctypes.CFUNCTYPE(c_ret, *c_types)(fn_ptr)
-
-            # Keep the engine alive (GC would free JIT memory)
-            cfunc._engine = engine  # type: ignore[attr-defined]
+            cfunc._engine = engine
             return cfunc
-
         except Exception:
-            # Any failure → fall back to CPython
             return None
 
-    # ── Type helpers ──────────────────────────────────────────────────────
-
-    def _extract_arg_types(
-        self,
-        func_def: ast.FunctionDef,
-    ) -> Optional[List[type]]:
+    def _extract_arg_types(self, func_def: ast.FunctionDef) -> Optional[List[type]]:
         types_out: List[type] = []
         for arg in func_def.args.args:
-            if arg.annotation is None:
-                return None
+            if arg.annotation is None: return None
             py_t = self._annotation_to_pytype(arg.annotation)
-            if py_t not in (int, float):
-                return None
+            if py_t not in (int, float): return None
             types_out.append(py_t)
         return types_out
 
     def _extract_ret_type(self, func_def: ast.FunctionDef) -> Optional[type]:
-        if func_def.returns is None:
-            return None
+        if func_def.returns is None: return None
         return self._annotation_to_pytype(func_def.returns)
 
     @staticmethod
@@ -359,110 +312,67 @@ class _LLVMFunctionBuilder:
     def _py_to_ctype(t: type):
         return ctypes.c_int64 if t is int else ctypes.c_double
 
-    # ── Statement / expression compilers ─────────────────────────────────
-
-    def _compile_stmts(
-        self,
-        stmts   : List[ast.stmt],
-        builder : "ll.IRBuilder",
-        env     : Dict[str, Any],
-        ret_type: "ll.Type",
-        fn      : "ll.Function",
-    ) -> Optional[Any]:
-        """Compile a list of statements; return the last return value or None."""
+    def _compile_stmts(self, stmts: List[ast.stmt], builder: "ll.IRBuilder", env: Dict[str, Any], ret_type: "ll.Type", fn: "ll.Function") -> Optional[Any]:
         ret_val = None
         for stmt in stmts:
+            if _is_contract_marker_stmt(stmt):
+                continue
             if isinstance(stmt, ast.Return):
-                if stmt.value is None:
-                    return None
+                if stmt.value is None: return None
                 ret_val = self._compile_expr(stmt.value, builder, env)
                 return ret_val
             elif isinstance(stmt, (ast.Assign, ast.AugAssign)):
                 self._compile_assign(stmt, builder, env)
             else:
-                # Cannot handle — give up
                 return None
         return ret_val
 
-    def _compile_assign(
-        self,
-        node    : ast.stmt,
-        builder : "ll.IRBuilder",
-        env     : Dict[str, Any],
-    ) -> None:
+    def _compile_assign(self, node: ast.stmt, builder: "ll.IRBuilder", env: Dict[str, Any]) -> None:
         if isinstance(node, ast.Assign):
             val = self._compile_expr(node.value, builder, env)
-            if val is None:
-                raise ValueError("Cannot compile assign value")
+            if val is None: raise ValueError("Cannot compile assign value")
             for target in node.targets:
-                if isinstance(target, ast.Name):
-                    env[target.id] = val
+                if isinstance(target, ast.Name): env[target.id] = val
         elif isinstance(node, ast.AugAssign):
-            if not isinstance(node.target, ast.Name):
-                raise ValueError("AugAssign only on names")
+            if not isinstance(node.target, ast.Name): raise ValueError("AugAssign only on names")
             old = env.get(node.target.id)
             rhs = self._compile_expr(node.value, builder, env)
-            if old is None or rhs is None:
-                raise ValueError("AugAssign: undefined variable")
+            if old is None or rhs is None: raise ValueError("AugAssign: undefined variable")
             new_val = self._build_binop(node.op, old, rhs, builder)
             env[node.target.id] = new_val
 
-    def _compile_expr(
-        self,
-        node    : ast.expr,
-        builder : "ll.IRBuilder",
-        env     : Dict[str, Any],
-    ) -> Optional[Any]:
+    def _compile_expr(self, node: ast.expr, builder: "ll.IRBuilder", env: Dict[str, Any]) -> Optional[Any]:
         if isinstance(node, ast.Constant):
-            if isinstance(node.value, int):
-                return ll.Constant(ll.IntType(64), node.value)
-            if isinstance(node.value, float):
-                return ll.Constant(ll.DoubleType(), node.value)
+            if isinstance(node.value, int): return ll.Constant(ll.IntType(64), node.value)
+            if isinstance(node.value, float): return ll.Constant(ll.DoubleType(), node.value)
             return None
-        if isinstance(node, ast.Name):
-            return env.get(node.id)
+        if isinstance(node, ast.Name): return env.get(node.id)
         if isinstance(node, ast.BinOp):
             left  = self._compile_expr(node.left,  builder, env)
             right = self._compile_expr(node.right, builder, env)
-            if left is None or right is None:
-                return None
+            if left is None or right is None: return None
             return self._build_binop(node.op, left, right, builder)
         if isinstance(node, ast.UnaryOp):
             operand = self._compile_expr(node.operand, builder, env)
-            if operand is None:
-                return None
+            if operand is None: return None
             if isinstance(node.op, ast.USub):
-                zero = ll.Constant(operand.type, 0)
-                if isinstance(operand.type, ll.IntType):
-                    return builder.neg(operand)
+                if isinstance(operand.type, ll.IntType): return builder.neg(operand)
                 return builder.fneg(operand)
         return None
 
-    def _build_binop(
-        self,
-        op      : ast.operator,
-        left    : Any,
-        right   : Any,
-        builder : "ll.IRBuilder",
-    ) -> Any:
+    def _build_binop(self, op: ast.operator, left: Any, right: Any, builder: "ll.IRBuilder") -> Any:
         is_int = isinstance(left.type, ll.IntType)
-        if isinstance(op, ast.Add):
-            return builder.add(left, right)  if is_int else builder.fadd(left, right)
-        if isinstance(op, ast.Sub):
-            return builder.sub(left, right)  if is_int else builder.fsub(left, right)
-        if isinstance(op, ast.Mult):
-            return builder.mul(left, right)  if is_int else builder.fmul(left, right)
+        if isinstance(op, ast.Add): return builder.add(left, right) if is_int else builder.fadd(left, right)
+        if isinstance(op, ast.Sub): return builder.sub(left, right) if is_int else builder.fsub(left, right)
+        if isinstance(op, ast.Mult): return builder.mul(left, right) if is_int else builder.fmul(left, right)
         if isinstance(op, ast.Div):
             if is_int:
-                # promote to double
                 dl = builder.sitofp(left,  ll.DoubleType())
                 dr = builder.sitofp(right, ll.DoubleType())
                 return builder.fdiv(dl, dr)
             return builder.fdiv(left, right)
-        if isinstance(op, ast.FloorDiv):
-            return builder.sdiv(left, right) if is_int else builder.fdiv(left, right)
-        if isinstance(op, ast.Mod):
-            return builder.srem(left, right) if is_int else builder.frem(left, right)
+        if isinstance(op, ast.FloorDiv): return builder.sdiv(left, right) if is_int else builder.fdiv(left, right)
+        if isinstance(op, ast.Mod): return builder.srem(left, right) if is_int else builder.frem(left, right)
         raise ValueError(f"Unsupported LLVM binop: {op}")
 
 
@@ -471,27 +381,35 @@ class _LLVMFunctionBuilder:
 # ---------------------------------------------------------------------------
 
 def _build_global_env() -> Dict[str, Any]:
-    """
-    Construct the global execution namespace that every NithinLang program
-    runs inside.  Injects:
-      - All Python builtins
-      - CoreLib functions (file I/O, math, etc.)
-      - MLDSEngine functions (data_chudu, model_train, …)
-      - GameEngine functions (game_start, game_draw, …)
-      - AIEngine functions  (ai_adugu, ai_chudu)
-    """
     core   = CoreLib()
     ml_ds  = MLDSEngine()
     game   = GameEngine()
     ai     = AIEngine()
 
+    # V3 WEB ENGINE: Create ONE instance so routes are saved correctly!
+    try:
+        from nithinlang.web_engine import WebEngine
+        web_eng = WebEngine()
+    except ImportError:
+        web_eng = None
+
+    # NOTE: Helper function declared OUTSIDE the dictionary to prevent SyntaxErrors
+    def _unimplemented_feature(feat_name: str) -> Callable:
+        def _stub(*args, **kwargs):
+            raise NameError(f"'{feat_name}' is not defined in your current engine. Please update your game_engine.py with V2 UI features!")
+        return _stub
+
     env: Dict[str, Any] = {
         "__builtins__"  : __builtins__,
         "__name__"      : "__nithin__",
 
-        # ── Telugu Aliases for Game and Logic ─────────────────────────────
+        # ── Native Aliases for Game and Logic ─────────────────────────────
         "Nijam"         : True,
+        "nijam"         : True,
         "Abaddham"      : False,
+        "abaddham"      : False,
+        "sach"          : True,
+        "jhooth"        : False,
         "raayi"         : core.nl_print,
         "ata_modal"     : game.game_start,
         "ata_rangu"     : game.game_color,
@@ -566,19 +484,26 @@ def _build_global_env() -> Dict[str, Any]:
         "np_max"        : ml_ds.np_max,
         "np_min"        : ml_ds.np_min,
 
-        # ── Game engine ───────────────────────────────────────────────────
+        # ── Game engine & V2 UI Features ──────────────────────────────────
         "game_start"    : game.game_start,
         "game_stop"     : game.game_stop,
         "game_draw"     : game.game_draw,
         "game_clear"    : game.game_clear,
         "game_loop"     : game.game_loop,
         "game_color"    : game.game_color,
-        "game_text"     : game.game_text,
+        "game_text"     : getattr(game, "game_text", getattr(game, "draw_text", _unimplemented_feature("game_text"))),
+        "draw_text"     : getattr(game, "game_text", getattr(game, "draw_text", _unimplemented_feature("draw_text"))),
         "game_sprite"   : game.game_sprite,
         "game_key"      : game.game_key,
         "game_collide"  : game.game_collide,
         "game_sound"    : game.game_sound,
         "game_fps"      : game.game_fps,
+        "button"        : getattr(game, "button", getattr(game, "game_button", _unimplemented_feature("button"))),
+        "button_clicked": getattr(game, "button_clicked", _unimplemented_feature("button_clicked")),
+
+        # ── Web Backend Engine (V3) ───────────────────────────────────────
+        "web_route"     : web_eng.web_route if web_eng else _unimplemented_feature("web_route"),
+        "web_start"     : web_eng.web_start if web_eng else _unimplemented_feature("web_start"),
 
         # ── AI engine ─────────────────────────────────────────────────────
         "ai_adugu"      : ai.ai_adugu,
@@ -589,6 +514,12 @@ def _build_global_env() -> Dict[str, Any]:
         "ai_classify"   : ai.ai_classify,
         "ai_models"     : ai.ai_models,
         "ai_set_model"  : ai.ai_set_model,
+
+        # ── Truth Layer contract markers (no-op at runtime) ───────────────
+        "__nl_requires__"  : lambda _expr: None,
+        "__nl_ensures__"   : lambda _expr: None,
+        "__nl_invariant__" : lambda _expr: None,
+        "__nl_decreases__" : lambda _expr: None,
 
         # ── Python builtins passthrough ───────────────────────────────────
         "range"         : range,
@@ -618,8 +549,8 @@ def _build_global_env() -> Dict[str, Any]:
         "True"          : True,
         "False"         : False,
         "None"          : None,
+        "eval"          : eval,
     }
-
     return env
 
 
@@ -628,16 +559,7 @@ def _build_global_env() -> Dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 class CompileResult:
-    """Holds the result of a compilation + execution attempt."""
-
-    def __init__(
-        self,
-        success        : bool,
-        execution_time : float = 0.0,
-        output         : str   = "",
-        errors         : List[str] = None,
-        jit_functions  : List[str] = None,
-    ) -> None:
+    def __init__(self, success: bool, execution_time: float = 0.0, output: str = "", errors: List[str] = None, jit_functions: List[str] = None):
         self.success         = success
         self.execution_time  = execution_time
         self.output          = output
@@ -646,122 +568,81 @@ class CompileResult:
 
     def __repr__(self) -> str:
         status = "OK" if self.success else "FAILED"
-        return (
-            f"CompileResult(status={status}, "
-            f"time={self.execution_time:.4f}s, "
-            f"jit={self.jit_functions})"
-        )
-
+        return f"CompileResult(status={status}, time={self.execution_time:.4f}s, jit={self.jit_functions})"
 
 class NithinCompiler:
-    """
-    Two-tier NithinLang compiler.
+    def __init__(self, verbose: bool = False, jit_threshold: int = 1, verify: bool = False, runtime_checks: bool = False) -> None:
+        self._verbose        = verbose
+        self._jit_threshold  = jit_threshold
+        self._verify         = verify
+        self._runtime_checks = runtime_checks
+        self._llvm_builder   = _LLVMFunctionBuilder() if _LLVM_AVAILABLE else None
+        self._optimiser      = _ASTOptimiser()
 
-    Usage:
-        from nithinlang.parser   import NithinParser
-        from nithinlang.compiler import NithinCompiler
-
-        parser   = NithinParser()
-        compiler = NithinCompiler()
-
-        result   = parser.parse_file("hello.nl")
-        if result.success:
-            compiler.compile_and_run(result)
-    """
-
-    def __init__(self, verbose: bool = False, jit_threshold: int = 1) -> None:
-        """
-        Args:
-            verbose       : Print compilation diagnostics.
-            jit_threshold : Minimum annotation count to attempt LLVM JIT.
-        """
-        self._verbose       = verbose
-        self._jit_threshold = jit_threshold
-        self._llvm_builder  = _LLVMFunctionBuilder() if _LLVM_AVAILABLE else None
-        self._optimiser     = _ASTOptimiser()
-
-    # ── Public API ────────────────────────────────────────────────────────
-
-    def compile_and_run(self, parse_result: ParseResult) -> CompileResult:
-        """
-        Compile and immediately execute a ParseResult.
-
-        Returns:
-            CompileResult with timing, success flag, and any errors.
-        """
+    def compile_and_run(self, parse_result: ParseResult, verify: Optional[bool] = None) -> CompileResult:
         if not parse_result.success:
             errs = [str(e) for e in parse_result.errors]
             return CompileResult(success=False, errors=errs)
-
         source = parse_result.translated_src.strip()
         if not source:
             return CompileResult(success=True, execution_time=0.0)
 
+        should_verify = self._verify if verify is None else verify
+        if should_verify:
+            from nithinlang.verifier import TruthVerifier
+            report = TruthVerifier().verify(parse_result.translated_src)
+            if report.errors or not report.passed:
+                errs = list(report.errors)
+                for fn in report.functions:
+                    if fn.status == "FAILED":
+                        errs.append(f"[Truth Layer] {fn.name}(): {fn.message}")
+                return CompileResult(success=False, errors=errs)
+
         return self._compile_and_execute(source)
 
     def compile_to_ast(self, translated_src: str) -> Optional[ast.Module]:
-        """
-        Parse translated source into a Python AST Module.
-        Returns None on syntax error.
-        """
         try:
             tree = ast.parse(translated_src, mode="exec")
             return tree
         except SyntaxError as exc:
-            if self._verbose:
-                print(f"[NithinLang] SyntaxError: {exc}")
+            if self._verbose: print(f"[NithinLang] SyntaxError: {exc}")
             return None
 
     def check_syntax(self, translated_src: str) -> List[str]:
-        """
-        Check syntax of translated source.  Returns list of error strings
-        (empty list = OK).
-        """
         errors: List[str] = []
         try:
             ast.parse(translated_src, mode="exec")
         except SyntaxError as exc:
-            errors.append(
-                f"SyntaxError at line {exc.lineno}, col {exc.offset}: {exc.msg}"
-            )
+            errors.append(f"SyntaxError at line {exc.lineno}, col {exc.offset}: {exc.msg}")
         return errors
-
-    # ── Internal pipeline ─────────────────────────────────────────────────
 
     def _compile_and_execute(self, source: str) -> CompileResult:
         jit_fns: List[str] = []
         errors : List[str] = []
 
-        # ── Failsafe Translation (In case parser.py misses keywords) ──────
         fallback = {
-            r'\bmaru\b': 'while',
-            r'\byadi\b': 'if',
-            r'\bkadu\b': 'else',
-            r'\bkosam\b': 'for',
-            r'\blopu\b': 'in',
-            r'\braayi\b': 'print'
+            r'\bmaru\b': 'while', r'\byadi\b': 'if', r'\bkadu\b': 'else',
+            r'\bkosam\b': 'for', r'\blopu\b': 'in', r'\braayi\b': 'print'
         }
         for k, v in fallback.items():
             source = re.sub(k, v, source)
 
-        # ── Parse to AST ──────────────────────────────────────────────────
         try:
             tree = ast.parse(source, mode="exec")
         except SyntaxError as exc:
-            errors.append(
-                f"SyntaxError at line {exc.lineno}, col {exc.offset}: {exc.msg}\n"
-                f"  → {exc.text}"
-            )
+            errors.append(f"SyntaxError at line {exc.lineno}, col {exc.offset}: {exc.msg}\n  → {exc.text}")
             return CompileResult(success=False, errors=errors)
 
-        # ── AST optimisation (CPython tier) ───────────────────────────────
+        if self._runtime_checks:
+            tree = _ContractRuntimeTransformer().visit(tree)
+            ast.fix_missing_locations(tree)
+
         tree = self._optimiser.visit(tree)
         ast.fix_missing_locations(tree)
 
-        # ── LLVM JIT: extract JIT-able top-level functions ─────────────────
         global_env = _build_global_env()
 
-        if _LLVM_AVAILABLE and self._llvm_builder is not None:
+        if _LLVM_AVAILABLE and self._llvm_builder is not None and not self._runtime_checks:
             remaining_stmts: List[ast.stmt] = []
             for stmt in tree.body:
                 if isinstance(stmt, ast.FunctionDef):
@@ -769,51 +650,56 @@ class NithinCompiler:
                     if jit_fn is not None:
                         global_env[stmt.name] = jit_fn
                         jit_fns.append(stmt.name)
-                        if self._verbose:
-                            print(
-                                f"[NithinLang LLVM] JIT-compiled: "
-                                f"{stmt.name}() → native code"
-                            )
+                        if self._verbose: print(f"[NithinLang LLVM] JIT-compiled: {stmt.name}() → native code")
                         continue
                 remaining_stmts.append(stmt)
             tree.body = remaining_stmts
             ast.fix_missing_locations(tree)
 
-        # ── CPython bytecode compilation ──────────────────────────────────
         try:
             code_obj = compile(tree, filename="<nithinlang>", mode="exec")
         except Exception as exc:
             errors.append(f"Compile error: {exc}")
             return CompileResult(success=False, errors=errors, jit_functions=jit_fns)
 
-        # ── Execution ─────────────────────────────────────────────────────
         t_start = time.perf_counter()
+        
         try:
             exec(code_obj, global_env)  # noqa: S102
         except SystemExit:
-            pass   # allow nl_exit() calls
-        except Exception as exc:
+            pass
+        except Exception as e:
             elapsed = time.perf_counter() - t_start
-            tb = traceback.format_exc()
-            errors.append(f"RuntimeError:\n{tb}")
-            return CompileResult(
-                success=False,
-                execution_time=elapsed,
-                errors=errors,
-                jit_functions=jit_fns,
-            )
+            exc_type, exc_value, exc_traceback = sys.exc_info()
+            
+            error_line = "Unknown"
+            for frame in traceback.extract_tb(exc_traceback):
+                if frame.filename == "<nithinlang>":
+                    error_line = frame.lineno
+                    break
+            
+            error_name = type(e).__name__
+            error_msg = str(e)
+            custom_error = f"NithinLang Runtime Error (Line {error_line}): [{error_name}] {error_msg}"
+            
+            if error_name == "NameError":
+                custom_error += "\n💡 Tip: You might have misspelled a command, or you forgot to define this function/variable before using it. Check if V2 functions like 'button' are defined in your game engine."
+            elif error_name == "TypeError":
+                if "'NoneType' object is not callable" in error_msg:
+                    custom_error += "\n💡 Tip: The function you are calling is missing from your background engine (like game_engine.py). It needs to be implemented!"
+                else:
+                    custom_error += "\n💡 Tip: You might be passing the wrong type of data (e.g., passing text instead of a number, or wrong argument order)."
+            elif error_name == "SyntaxError":
+                custom_error += "\n💡 Tip: Check your spelling and brackets. Did you forget a colon ':' or a quote '\"'?"
+            elif error_name == "IndexError":
+                custom_error += "\n💡 Tip: You are trying to access an item in a list/array that doesn't exist (index out of bounds)."
+
+            errors.append(custom_error)
+            return CompileResult(success=False, execution_time=elapsed, errors=errors, jit_functions=jit_fns)
 
         elapsed = time.perf_counter() - t_start
-
         if self._verbose:
             tier = "LLVM+CPython" if jit_fns else "CPython"
-            print(
-                f"[NithinLang] Execution complete in {elapsed*1000:.2f} ms "
-                f"(engine: {tier})"
-            )
+            print(f"[NithinLang] Execution complete in {elapsed*1000:.2f} ms (engine: {tier})")
 
-        return CompileResult(
-            success=True,
-            execution_time=elapsed,
-            jit_functions=jit_fns,
-        )
+        return CompileResult(success=True, execution_time=elapsed, jit_functions=jit_fns)

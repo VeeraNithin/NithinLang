@@ -15,12 +15,13 @@ def read_long_description():
 
 setup(
     name="nithinlang",
-    version="1.5.0",
+    version="3.0.0",
     author="Veera Nithin (NGI Empire)",
     author_email="nithinlang@opensource.dev",
+    license="Apache-2.0",
     description=(
-        "NithinLang V1.5: Free, Open-Source, Zero-Cloud, Multi-Lingual, "
-        "Ultra-Fast Programming Language with built-in ML, Game Engine, and AI."
+        "NithinLang V3.0: Neuro-Symbolic Verified Compiler — Multi-Lingual, "
+        "Z3 Formal Verification, Self-Healing, C99/ESP32 & WebAssembly Codegen."
     ),
     long_description=read_long_description(),
     long_description_content_type="text/markdown",
@@ -44,6 +45,7 @@ setup(
         "rich>=13.0.0",
         "click>=8.1.0",
         "llama-cpp-python>=0.2.0", # Added for N-Loader
+        "z3-solver>=4.12.0", # Added for Truth Layer v1
     ],
     extras_require={
         "dev": [
@@ -66,7 +68,7 @@ setup(
         "Environment :: Console",
         "Intended Audience :: Developers",
         "Intended Audience :: Science/Research",
-        "License :: OSI Approved :: MIT License",
+        "License :: OSI Approved :: Apache Software License",
         "Operating System :: OS Independent",
         "Programming Language :: Python :: 3",
         "Programming Language :: Python :: 3.9",

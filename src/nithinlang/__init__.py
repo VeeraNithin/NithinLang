@@ -22,18 +22,33 @@ Usage:
 
 from __future__ import annotations
 
-__version__      = "1.0.0"
+__version__      = "3.0.0"
 __author__       = "NithinLang Contributors"
-__license__      = "MIT"
+__license__      = "Apache-2.0"
 __description__  = (
-    "NithinLang V1: Free, Open-Source, Zero-Cloud, Multi-Lingual, "
-    "Ultra-Fast Programming Language."
+    "NithinLang V3.0: Neuro-Symbolic Verified Compiler — Multi-Lingual, "
+    "Z3 Formal Verification, Self-Healing, C99/ESP32 & WebAssembly Codegen."
 )
 
 # Public re-exports
-from nithinlang.compiler  import NithinCompiler
-from nithinlang.parser    import NithinParser
-from nithinlang.core_lib  import CoreLib
+from nithinlang.compiler     import NithinCompiler
+from nithinlang.parser       import NithinParser
+from nithinlang.core_lib     import CoreLib
+from nithinlang.c_emitter    import CEmitter, CEmissionError
+from nithinlang.wasm_emitter import (
+    WasmEmitter,
+    WasmEmissionError,
+    WasmArtifact,
+    WasmFunctionSignature,
+)
+from nithinlang.healer       import TruthHealer, HealResult
+from nithinlang.verifier     import (
+    TruthVerifier,
+    VerificationReport,
+    FunctionVerificationResult,
+    export_certificate,
+    verify_certificate,
+)
 
 __all__ = [
     "__version__",
@@ -42,4 +57,17 @@ __all__ = [
     "NithinCompiler",
     "NithinParser",
     "CoreLib",
+    "CEmitter",
+    "CEmissionError",
+    "WasmEmitter",
+    "WasmEmissionError",
+    "WasmArtifact",
+    "WasmFunctionSignature",
+    "TruthHealer",
+    "HealResult",
+    "TruthVerifier",
+    "VerificationReport",
+    "FunctionVerificationResult",
+    "export_certificate",
+    "verify_certificate",
 ]

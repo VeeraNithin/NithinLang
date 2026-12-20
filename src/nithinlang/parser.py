@@ -24,7 +24,7 @@ import re
 import tokenize
 import io
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from nithinlang.dicts import load_language
 
@@ -58,6 +58,7 @@ class ParseResult:
     keyword_map    : Dict[str, str]
     errors         : List[ParseError] = field(default_factory=list)
     warnings       : List[str]        = field(default_factory=list)
+    contracts      : List[Dict[str, Any]] = field(default_factory=list)
 
     @property
     def success(self) -> bool:
@@ -273,6 +274,113 @@ def _safe_keyword_replace(
     return master_pattern.sub(replacer, source)
 
 
+# Contract clause pattern: <indent>(requires|ensures|invariant|decreases) <expr>
+_RE_CONTRACT = re.compile(r"^([ \t]*)(requires|ensures|invariant|decreases)(?=\s|\()(.*)$")
+
+
+def _split_code_and_comment(text: str) -> Tuple[str, str]:
+    """Split trailing # comment outside quotes, preserving spacing before #."""
+    in_quote: Optional[str] = None
+    escaped = False
+    for idx, ch in enumerate(text):
+        if escaped:
+            escaped = False
+            continue
+        if ch == "\\" and in_quote is not None:
+            escaped = True
+            continue
+        if ch in ("'", '"'):
+            if in_quote is None:
+                in_quote = ch
+            elif in_quote == ch:
+                in_quote = None
+        elif ch == "#" and in_quote is None:
+            code = text[:idx].rstrip()
+            ws_len = len(text[:idx]) - len(code)
+            comment = (" " * ws_len if ws_len else "  ") + text[idx:]
+            return code, comment
+    return text, ""
+
+
+def _update_triple_quote_state(line: str, in_triple: Optional[str]) -> Optional[str]:
+    """Track triple-quoted multi-line string state across lines."""
+    i = 0
+    n = len(line)
+    in_single: Optional[str] = None
+    while i < n:
+        ch = line[i]
+        if in_triple is not None:
+            if line.startswith(in_triple, i) and (i == 0 or line[i - 1] != "\\"):
+                in_triple = None
+                i += 3
+                continue
+            i += 1
+        elif in_single is not None:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == in_single:
+                in_single = None
+            i += 1
+        else:
+            if ch == "#":
+                break
+            if line.startswith('"""', i):
+                in_triple = '"""'
+                i += 3
+                continue
+            if line.startswith("'''", i):
+                in_triple = "'''"
+                i += 3
+                continue
+            if ch in ("'", '"'):
+                in_single = ch
+            i += 1
+    return in_triple
+
+
+def _transform_contracts(source: str) -> Tuple[str, List[Dict[str, Any]]]:
+    """
+    Transform inline contract clauses (`requires`, `ensures`, `invariant`)
+    into AST-valid marker calls (`__nl_requires__`, `__nl_ensures__`,
+    `__nl_invariant__`) while preserving exact indentation and line numbers.
+    """
+    if not source:
+        return source, []
+
+    lines = source.splitlines()
+    out_lines: List[str] = []
+    contracts: List[Dict[str, Any]] = []
+    in_triple: Optional[str] = None
+
+    for idx, line in enumerate(lines):
+        if in_triple is not None:
+            out_lines.append(line)
+            in_triple = _update_triple_quote_state(line, in_triple)
+            continue
+
+        m = _RE_CONTRACT.match(line)
+        if m:
+            indent, kind, rest = m.group(1), m.group(2), m.group(3)
+            expr_part, comment_part = _split_code_and_comment(rest)
+            expr = expr_part.strip()
+            if expr and not expr.startswith("="):
+                marker = f"__nl_{kind}__({repr(expr)}){comment_part}"
+                out_lines.append(f"{indent}{marker}")
+                contracts.append({
+                    "kind": kind,
+                    "expr": expr,
+                    "line_no": idx + 1,
+                })
+                continue
+
+        out_lines.append(line)
+        in_triple = _update_triple_quote_state(line, in_triple)
+
+    trailing_nl = "\n" if source.endswith("\n") else ""
+    return "\n".join(out_lines) + trailing_nl, contracts
+
+
 def _translate_nithin_builtins(source: str) -> str:
     """
     Map NithinLang built-in function names that are not Python keywords
@@ -371,7 +479,10 @@ class NithinParser:
         )
         all_errors.extend(trans_errors)
 
-        # ── Step 5: Post-process NithinLang built-in names ─────────────────
+        # ── Step 5: Transform inline contract clauses (Truth Layer v1) ─────
+        translated, contracts = _transform_contracts(translated)
+
+        # ── Step 6: Post-process NithinLang built-in names ─────────────────
         translated = _translate_nithin_builtins(translated)
 
         return ParseResult(
@@ -380,6 +491,7 @@ class NithinParser:
             translated_src = translated,
             keyword_map    = keyword_map,
             errors         = all_errors,
+            contracts      = contracts,
         )
 
     def parse_file(self, filepath: str) -> ParseResult:

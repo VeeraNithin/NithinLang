@@ -7,21 +7,22 @@ Global command: `nithin`
 
 Subcommands
 -----------
-  nithin run    <file.nl>          Run a NithinLang program
-  nithin check  <file.nl>          Syntax-check without running
-  nithin new    <project_name>     Scaffold a new project
-  nithin info   <file.nl>          Show parse metadata (language, keywords)
+  nithin run        <file.nl>      Run a NithinLang program
+  nithin verify     <file.nl>      Formally verify contracts & safety (Truth Layer)
+  nithin heal       <file.nl>      Auto-heal failing contracts/code until PROVED
+  nithin emit-c     <file.nl>      Emit verified standalone C99 / ESP32 code
+  nithin emit-wasm  <file.nl>      Compile verified code to WebAssembly (.wasm)
+  nithin playground                Launch interactive browser Proof & WASM IDE
+  nithin build      <file.nl>      Build a standalone EXE (Windows)
+  nithin build-apk <file.nl>       Build an Android APK (Requires Linux/WSL)
+  nithin check     <file.nl>       Syntax-check without running
+  nithin new       <project_name>  Scaffold a new project
+  nithin info      <file.nl>       Show parse metadata
   nithin version                   Print version info
   nithin langs                     List supported languages
-  nithin bench  <file.nl>          Run + display execution timing
-  nithin repl                      Interactive REPL (experimental)
-  nithin ai-status                 Check local AI brain and N-Loader status
-
-Options
--------
-  --verbose / -v    Enable compiler diagnostics
-  --no-jit          Disable LLVM JIT (pure CPython execution)
-  --help            Show help message
+  nithin bench     <file.nl>       Run + display execution timing
+  nithin ai-status                 Check local AI brain status
+  nithin repl                      Start the interactive NithinLang shell
 """
 
 from __future__ import annotations
@@ -30,9 +31,11 @@ import os
 import sys
 import time
 import textwrap
+import subprocess
+import platform
 from typing import Optional
 
-# ── Third-party (installed with the package) ──────────────────────────────
+# ── Third-party ──────────────────────────────────────────────────────────
 try:
     import click
     _CLICK = True
@@ -42,9 +45,9 @@ except ImportError:
 try:
     from rich.console   import Console
     from rich.panel     import Panel
-    from rich.syntax    import Syntax
     from rich.table     import Table
-    from rich           import print as rprint
+    from rich.text      import Text
+    from rich.progress  import Progress, SpinnerColumn, TextColumn
     _RICH = True
 except ImportError:
     _RICH = False
@@ -53,6 +56,16 @@ except ImportError:
 from nithinlang             import __version__
 from nithinlang.parser      import NithinParser
 from nithinlang.compiler    import NithinCompiler
+from nithinlang.verifier    import (
+    TruthVerifier,
+    VerificationReport,
+    export_certificate,
+    verify_certificate,
+)
+from nithinlang.c_emitter   import CEmitter, CEmissionError
+from nithinlang.wasm_emitter import WasmEmitter, WasmEmissionError
+from nithinlang.healer      import TruthHealer
+from nithinlang.playground  import serve_playground
 from nithinlang.dicts       import list_languages
 
 try:
@@ -63,7 +76,7 @@ except ImportError:
 
 
 # ---------------------------------------------------------------------------
-# Console helper (Rich or plain)
+# Console helper & Styling
 # ---------------------------------------------------------------------------
 
 if _RICH:
@@ -76,9 +89,11 @@ if _RICH:
         _console.print(f"[bold green]✓[/bold green] {msg}")
     def _print_info(msg: str) -> None:
         _console.print(f"[bold cyan]ℹ[/bold cyan] {msg}")
+    def _print_warning(msg: str) -> None:
+        _console.print(f"[bold yellow]![/bold yellow] {msg}")
     def _print_banner() -> None:
         banner = Panel(
-            f"[bold yellow]NithinLang[/bold yellow] [white]v{__version__}[/white]\n"
+            f"[bold yellow]NithinLang CLI[/bold yellow] [white]v{__version__}[/white]\n"
             "[dim]100% Free · Open-Source · Zero-Cloud · Multi-Lingual · Ultra-Fast[/dim]\n"
             "[bold cyan]ENGINEERED BY NGI EMPIRE - POWERING BHARAT[/bold cyan]",
             border_style="bright_blue",
@@ -86,621 +101,878 @@ if _RICH:
         )
         _console.print(banner)
 else:
-    def _print(msg: str, style: str = "") -> None:       # type: ignore[misc]
+    def _print(msg: str, style: str = "") -> None:       # type: ignore
         print(msg)
-    def _print_error(msg: str) -> None:                  # type: ignore[misc]
+    def _print_error(msg: str) -> None:                  # type: ignore
         print(f"[ERROR] {msg}", file=sys.stderr)
-    def _print_success(msg: str) -> None:                # type: ignore[misc]
+    def _print_success(msg: str) -> None:                # type: ignore
         print(f"[OK] {msg}")
-    def _print_info(msg: str) -> None:                   # type: ignore[misc]
+    def _print_info(msg: str) -> None:                   # type: ignore
         print(f"[INFO] {msg}")
-    def _print_banner() -> None:                         # type: ignore[misc]
-        print(f"NithinLang v{__version__} - NGI EMPIRE CORE SYSTEM")
-        print("100% Free · Open-Source · Zero-Cloud · Multi-Lingual · Ultra-Fast")
-
-
-# ---------------------------------------------------------------------------
-# Core execution helper (shared by run / bench / check)
-# ---------------------------------------------------------------------------
-
-def _execute_file(
-    filepath : str,
-    verbose  : bool = False,
-    jit      : bool = True,
-    dry_run  : bool = False,   # check only, don't execute
-) -> int:
-    """
-    Parse, compile, and optionally execute a .nl file.
-
-    Returns:
-        Exit code: 0 = success, 1 = error.
-    """
-    # ── Validate file ──────────────────────────────────────────────────────
-    if not os.path.isfile(filepath):
-        _print_error(f"File not found: '{filepath}'")
-        return 1
-
-    if not filepath.endswith(".nl"):
-        _print_error(
-            f"NithinLang files must have the '.nl' extension. Got: '{filepath}'"
-        )
-        return 1
-
-    # ── Parse ──────────────────────────────────────────────────────────────
-    parser = NithinParser()
-    t0     = time.perf_counter()
-    result = parser.parse_file(filepath)
-    parse_time = time.perf_counter() - t0
-
-    if not result.success:
-        _print_error(f"Parse errors in '{filepath}':")
-        for err in result.errors:
-            _print(str(err), style="red")
-        return 1
-
-    if verbose:
-        _print_info(
-            f"Parsed in {parse_time*1000:.2f} ms  "
-            f"[language: {result.language}]  "
-            f"[keywords translated: {len(result.keyword_map)}]"
-        )
-
-    if dry_run:
-        _print_success(f"Syntax OK — '{filepath}' (language: {result.language})")
-        return 0
-
-    # ── Compile + Run ──────────────────────────────────────────────────────
-    compiler = NithinCompiler(
-        verbose       = verbose,
-        jit_threshold = 1 if jit else 999_999,
-    )
-    compile_result = compiler.compile_and_run(result)
-
-    if not compile_result.success:
-        _print_error(f"Execution failed in '{filepath}':")
-        for err in compile_result.errors:
-            _print(err, style="red")
-        return 1
-
-    if verbose:
-        jit_info = (
-            f"  JIT-compiled functions: {compile_result.jit_functions}"
-            if compile_result.jit_functions
-            else "  Engine: CPython bytecode"
-        )
-        _print_info(
-            f"Executed in {compile_result.execution_time*1000:.2f} ms{jit_info}"
-        )
-
-    return 0
-
+    def _print_warning(msg: str) -> None:                # type: ignore
+        print(f"[WARNING] {msg}")
+    def _print_banner() -> None:                         # type: ignore
+        print(f"NithinLang v{__version__} - NGI EMPIRE")
 
 # ---------------------------------------------------------------------------
-# Project scaffolding
-# ---------------------------------------------------------------------------
-
-_HELLO_TEMPLATES = {
-    "english": textwrap.dedent("""\
-        nithin
-        lang+ english
-
-        # Hello World in NithinLang (English)
-        print("Hello, World!")
-        print("Welcome to NithinLang V1!")
-
-        # Simple loop
-        for i in range(5):
-            print("Iteration:", i)
-
-        # Function definition
-        def greet(name: str) -> None:
-            print("Hello,", name)
-
-        greet("Developer")
-
-        end nithin
-    """),
-    "telugu": textwrap.dedent("""\
-        nithin
-        lang+ telugu
-
-        # Telugu lo Hello World
-        raayi("Namaskaram, Prapancham!")
-        raayi("NithinLang ki swaagatam!")
-
-        # Loop
-        ki_varaku i lo range_lo(5):
-            raayi("Iterationi:", i)
-
-        # Function
-        cheyyandi greet(name):
-            raayi("Namaskaram,", name)
-
-        greet("Developer")
-
-        end nithin
-    """),
-    "hindi": textwrap.dedent("""\
-        nithin
-        lang+ hindi
-
-        # Hindi mein Hello World
-        likho("Namaste, Duniya!")
-        likho("NithinLang mein aapka swagat hai!")
-
-        # Loop
-        ke_liye i mein seema_mein(5):
-            likho("Avrutti:", i)
-
-        # Function
-        kaam greet(naam):
-            likho("Namaste,", naam)
-
-        greet("Developer")
-
-        end nithin
-    """),
-}
-
-_MAIN_NL_TEMPLATE = _HELLO_TEMPLATES["english"]
-
-_GITIGNORE = textwrap.dedent("""\
-    __pycache__/
-    *.pyc
-    *.pyo
-    .nithin_cache/
-    *.pkl
-    *.model
-    output/
-    .DS_Store
-""")
-
-_README_TEMPLATE = textwrap.dedent("""\
-    # {project_name}
-
-    A NithinLang V1 project.
-
-    ## Running
-
-    ```bash
-    nithin run main.nl
-    ```
-
-    ## Project Structure
-
-    ```
-    {project_name}/
-    ├── main.nl          # Entry point
-    ├── README.md
-    └── .gitignore
-    ```
-
-    ## Language
-
-    This project uses **English** syntax by default.
-    Change `lang+ english` to `lang+ telugu` or `lang+ hindi` on line 2.
-""")
-
-
-def _scaffold_project(name: str) -> int:
-    """Create a new NithinLang project directory."""
-    proj_dir = os.path.join(os.getcwd(), name)
-    if os.path.exists(proj_dir):
-        _print_error(f"Directory already exists: '{proj_dir}'")
-        return 1
-
-    os.makedirs(proj_dir)
-
-    # main.nl
-    with open(os.path.join(proj_dir, "main.nl"), "w", encoding="utf-8") as f:
-        f.write(_MAIN_NL_TEMPLATE)
-
-    # README.md
-    with open(os.path.join(proj_dir, "README.md"), "w", encoding="utf-8") as f:
-        f.write(_README_TEMPLATE.format(project_name=name))
-
-    # .gitignore
-    with open(os.path.join(proj_dir, ".gitignore"), "w", encoding="utf-8") as f:
-        f.write(_GITIGNORE)
-
-    # examples/
-    examples_dir = os.path.join(proj_dir, "examples")
-    os.makedirs(examples_dir)
-    for lang, template in _HELLO_TEMPLATES.items():
-        with open(
-            os.path.join(examples_dir, f"hello_{lang}.nl"),
-            "w", encoding="utf-8"
-        ) as f:
-            f.write(template)
-
-    _print_success(f"Project created: '{proj_dir}'")
-    _print_info("Run it with:")
-    _print(f"  cd {name} && nithin run main.nl")
-    return 0
-
-
-# ---------------------------------------------------------------------------
-# REPL
-# ---------------------------------------------------------------------------
-
-def _run_repl(verbose: bool = False) -> None:
-    """
-    Interactive NithinLang REPL.
-    Wraps each entered statement in the nithin/end nithin envelope
-    with lang+ english, accumulates definitions, and executes.
-    """
-    _print_banner()
-    _print_info("NithinLang REPL (type 'exit' or Ctrl-C to quit)")
-    _print_info("Language: english (use 'setlang telugu' to switch)")
-
-    parser      = NithinParser()
-    compiler    = NithinCompiler(verbose=verbose)
-    accumulated = ""    # accumulated definitions (defs, classes, etc.)
-    lang        = "english"
-
-    while True:
-        try:
-            try:
-                line = input("nithin> ").strip()
-            except EOFError:
-                print()
-                break
-
-            if not line:
-                continue
-            if line.lower() in ("exit", "quit", "bye"):
-                _print("Goodbye! 👋")
-                break
-            if line.lower().startswith("setlang "):
-                new_lang = line.split(None, 1)[1].strip()
-                lang = new_lang
-                _print_info(f"Language set to: {lang}")
-                continue
-            if line.lower() == "clear":
-                accumulated = ""
-                _print_info("Accumulated state cleared.")
-                continue
-
-            # Wrap in envelope
-            snippet = (
-                f"nithin\n"
-                f"lang+ {lang}\n"
-                f"{accumulated}\n"
-                f"{line}\n"
-                f"end nithin"
-            )
-
-            result = parser.parse(snippet)
-            if not result.success:
-                for err in result.errors:
-                    _print_error(str(err))
-                continue
-
-            cr = compiler.compile_and_run(result)
-            if not cr.success:
-                for err in cr.errors:
-                    _print(err, style="red")
-            else:
-                # If line is a def/class, accumulate it
-                stripped = line.lstrip()
-                if stripped.startswith(("def ", "class ")):
-                    accumulated += "\n" + line
-
-        except KeyboardInterrupt:
-            print()
-            _print_info("KeyboardInterrupt. Type 'exit' to quit.")
-
-
-# ---------------------------------------------------------------------------
-# CLI entry points (Click or argparse fallback)
+# CLI Commands
 # ---------------------------------------------------------------------------
 
 if _CLICK:
 
-    @click.group(
-        invoke_without_command=True,
-        context_settings={"help_option_names": ["-h", "--help"]},
-    )
+    @click.group(invoke_without_command=True)
     @click.version_option(__version__, "--version", "-V", prog_name="NithinLang")
     @click.pass_context
     def main(ctx: click.Context) -> None:
-        """
-        NithinLang V1.5 — Multi-Lingual Ultra-Fast Programming Language.
-
-        \b
-        Examples:
-          nithin run   hello.nl
-          nithin check hello.nl
-          nithin new   my_project
-          nithin repl
-          nithin langs
-          nithin ai-status
-        """
+        """NithinLang V1.5 — The Multi-Lingual Ecosystem."""
         if ctx.invoked_subcommand is None:
             _print_banner()
             click.echo(ctx.get_help())
 
+    # =======================================================================
+    # 1. RUN COMMAND
+    # =======================================================================
     @main.command("run")
-    @click.argument("filepath",      type=click.Path(exists=False))
-    @click.option("--verbose", "-v", is_flag=True, help="Enable compiler diagnostics.")
-    @click.option("--no-jit",        is_flag=True, help="Disable LLVM JIT compilation.")
-    def cmd_run(filepath: str, verbose: bool, no_jit: bool) -> None:
+    @click.argument("filepath")
+    @click.option("--verbose", "-v", is_flag=True, help="Enable verbose engine output")
+    @click.option("--no-jit", is_flag=True, help="Disable LLVM JIT compilation")
+    @click.option("--verify", is_flag=True, help="Run Truth Layer formal verification before execution")
+    @click.option("--runtime-checks", is_flag=True, help="Enforce contract clauses as runtime assertions")
+    def cmd_run(filepath: str, verbose: bool, no_jit: bool, verify: bool, runtime_checks: bool) -> None:
         """Run a NithinLang (.nl) file."""
-        code = _execute_file(filepath, verbose=verbose, jit=not no_jit)
+        code = _execute_file(
+            filepath,
+            verbose=verbose,
+            jit=not no_jit,
+            verify=verify,
+            runtime_checks=runtime_checks,
+        )
         sys.exit(code)
 
-    @main.command("check")
-    @click.argument("filepath", type=click.Path(exists=False))
-    @click.option("--verbose", "-v", is_flag=True)
-    def cmd_check(filepath: str, verbose: bool) -> None:
-        """Check syntax of a NithinLang file without executing it."""
-        code = _execute_file(filepath, verbose=verbose, dry_run=True)
-        sys.exit(code)
+    # =======================================================================
+    # 1b. VERIFY COMMAND (Truth Layer v1)
+    # =======================================================================
+    @main.command("verify")
+    @click.argument("filepath", type=click.Path(exists=True))
+    @click.option("--fix", is_flag=True, help="Ask local AI (Ollama) to suggest a fix for failed proofs")
+    @click.option("--write", is_flag=True, help="Write AI-suggested fix to the file (use with --fix)")
+    @click.option("--cert", is_flag=True, help="Write a tamper-evident .proof.json certificate on pass")
+    @click.option("--check-cert", "check_cert_path", type=click.Path(exists=True), default=None, help="Verify an existing .proof.json certificate against this file")
+    @click.option("--bitvec", type=click.Choice(["32", "64"]), default=None, help="Verify using fixed-width signed bit-vectors (32 or 64 bit)")
+    def cmd_verify(filepath: str, fix: bool, write: bool, cert: bool, check_cert_path: Optional[str], bitvec: Optional[str]) -> None:
+        """Formally verify contracts & safety properties using Z3 (Truth Layer)."""
+        _print_banner()
 
-    @main.command("new")
-    @click.argument("project_name")
-    def cmd_new(project_name: str) -> None:
-        """Scaffold a new NithinLang project."""
-        code = _scaffold_project(project_name)
-        sys.exit(code)
+        if check_cert_path is not None:
+            ok, msg = verify_certificate(filepath, check_cert_path)
+            if ok:
+                _print_success(msg)
+                sys.exit(0)
+            else:
+                _print_error(msg)
+                sys.exit(1)
 
-    @main.command("info")
-    @click.argument("filepath", type=click.Path(exists=False))
-    def cmd_info(filepath: str) -> None:
-        """Show metadata about a NithinLang file (language, keywords, etc.)."""
-        if not os.path.isfile(filepath):
-            _print_error(f"File not found: '{filepath}'")
-            sys.exit(1)
+        bv_width = int(bitvec) if bitvec else None
+        bv_label = f" [BitVec-{bv_width}]" if bv_width else ""
+        _print_info(f"Verifying '{filepath}' with Truth Layer (Z3{bv_label})...")
 
         parser = NithinParser()
         result = parser.parse_file(filepath)
 
-        if _RICH:
-            table = Table(title=f"NithinLang File Info: {filepath}")
-            table.add_column("Property", style="cyan bold")
-            table.add_column("Value",    style="white")
-            table.add_row("Language",           result.language)
-            table.add_row("Parse Success",      "✓ Yes" if result.success else "✗ No")
-            table.add_row("Keywords in Dict",   str(len(result.keyword_map)))
-            table.add_row("Errors",             str(len(result.errors)))
-            table.add_row("Warnings",           str(len(result.warnings)))
-            table.add_row("Source lines",       str(len(result.raw_source.splitlines())))
-            _console.print(table)
-
-            if result.keyword_map:
-                kw_table = Table(title="Active Keyword Translations")
-                kw_table.add_column("Native Keyword", style="yellow")
-                kw_table.add_column("NithinLang Token", style="green")
-                for k, v in sorted(result.keyword_map.items()):
-                    kw_table.add_row(k, v)
-                _console.print(kw_table)
-        else:
-            print(f"File:       {filepath}")
-            print(f"Language:   {result.language}")
-            print(f"Success:    {result.success}")
-            print(f"Keywords:   {len(result.keyword_map)}")
-            print(f"Errors:     {len(result.errors)}")
-
         if not result.success:
+            _print_error(f"Failed to parse '{filepath}':")
             for err in result.errors:
                 _print_error(str(err))
             sys.exit(1)
 
-    @main.command("bench")
-    @click.argument("filepath", type=click.Path(exists=False))
-    @click.option("--runs", "-n", default=1, help="Number of benchmark runs.", show_default=True)
-    @click.option("--verbose", "-v", is_flag=True)
-    def cmd_bench(filepath: str, runs: int, verbose: bool) -> None:
-        """Run a NithinLang file and print detailed timing statistics."""
-        if not os.path.isfile(filepath):
-            _print_error(f"File not found: '{filepath}'")
+        verifier = TruthVerifier()
+        report = verifier.verify(result.translated_src, bitvec=bv_width)
+
+        if report.errors:
+            for err in report.errors:
+                _print_error(err)
             sys.exit(1)
 
-        parser   = NithinParser()
-        compiler = NithinCompiler(verbose=verbose)
+        _render_verification_report(filepath, report)
 
-        parse_result = parser.parse_file(filepath)
-        if not parse_result.success:
-            for err in parse_result.errors:
+        if report.passed:
+            _print_success(f"Truth Layer PASSED in {report.elapsed_ms:.2f} ms.")
+            if cert:
+                cert_path = export_certificate(filepath, result.raw_source, report)
+                _print_success(f"Proof certificate written: {cert_path}")
+            sys.exit(0)
+
+        _print_error(f"Truth Layer FAILED in {report.elapsed_ms:.2f} ms.")
+        if fix:
+            _suggest_ai_fixes(filepath, result.raw_source, result.language, report, write=write)
+        sys.exit(1)
+
+    # =======================================================================
+    # 1c. EMIT-C COMMAND (Verified C99 / ESP32 Emitter)
+    # =======================================================================
+    @main.command("emit-c")
+    @click.argument("filepath", type=click.Path(exists=True))
+    @click.option("--out", "-o", "out_path", default=None, help="Output C/header path")
+    @click.option("--esp32", is_flag=True, help="Emit Arduino/ESP32-safe embedded C/C++ header")
+    @click.option("--bitvec", type=click.Choice(["32", "64"]), default=None, help="Verify using fixed-width signed bit-vectors (32 or 64 bit)")
+    @click.option("--unsafe-skip-verify", is_flag=True, help="Bypass Truth Layer verification gate (unsafe)")
+    def cmd_emit_c(filepath: str, out_path: Optional[str], esp32: bool, bitvec: Optional[str], unsafe_skip_verify: bool) -> None:
+        """Compile verified NithinLang functions into standalone C99 or ESP32 code."""
+        _print_banner()
+        parser = NithinParser()
+        result = parser.parse_file(filepath)
+
+        if not result.success:
+            _print_error(f"Failed to parse '{filepath}':")
+            for err in result.errors:
                 _print_error(str(err))
             sys.exit(1)
 
-        times = []
-        for run_n in range(runs):
-            cr = compiler.compile_and_run(parse_result)
-            if not cr.success:
-                _print_error(f"Run {run_n+1} failed.")
-                for err in cr.errors:
-                    _print(err, style="red")
+        bv_width = int(bitvec) if bitvec else None
+        report: Optional[VerificationReport] = None
+        if unsafe_skip_verify:
+            _print_warning("BYPASSING Truth Layer verification (--unsafe-skip-verify). Emitted C is unverified!")
+        else:
+            report = TruthVerifier().verify(result.translated_src, bitvec=bv_width)
+            if report.errors:
+                for err in report.errors:
+                    _print_error(err)
                 sys.exit(1)
-            times.append(cr.execution_time)
+            if not report.passed:
+                _render_verification_report(filepath, report)
+                _print_error("C emission blocked: Truth Layer verification failed.")
+                sys.exit(1)
 
-        avg   = sum(times) / len(times)
-        best  = min(times)
-        worst = max(times)
+        stem = os.path.splitext(filepath)[0]
+        target_path = out_path or (f"{stem}_esp32.h" if esp32 else f"{stem}.c")
 
+        try:
+            c_code = CEmitter().emit(
+                translated_src=result.translated_src,
+                raw_source=result.raw_source,
+                report=report,
+                esp32=esp32,
+                allow_unverified=unsafe_skip_verify,
+                source_name=os.path.basename(filepath),
+            )
+        except CEmissionError as exc:
+            _print_error(str(exc))
+            sys.exit(1)
+
+        with open(target_path, "w", encoding="utf-8") as fh:
+            fh.write(c_code)
+
+        proved_count = sum(1 for fn in (report.functions if report else []) if fn.status == "PROVED")
+        proof_ms = f"{report.elapsed_ms:.2f} ms" if report else "SKIPPED"
         if _RICH:
-            table = Table(title=f"Benchmark: {filepath} ({runs} run{'s' if runs>1 else ''})")
-            table.add_column("Metric",      style="cyan")
-            table.add_column("Time (ms)",   style="yellow", justify="right")
-            table.add_row("Best",  f"{best*1000:.3f}")
-            table.add_row("Worst", f"{worst*1000:.3f}")
-            table.add_row("Average", f"{avg*1000:.3f}")
-            if cr.jit_functions:
-                table.add_row("JIT Functions", ", ".join(cr.jit_functions))
-            _console.print(table)
-        else:
-            print(f"Benchmark: {filepath}  ({runs} run{'s' if runs>1 else ''})")
-            print(f"  Best:    {best*1000:.3f} ms")
-            print(f"  Worst:   {worst*1000:.3f} ms")
-            print(f"  Average: {avg*1000:.3f} ms")
-
-    @main.command("version")
-    def cmd_version() -> None:
-        """Print NithinLang version information."""
-        _print_banner()
-        if _RICH:
-            table = Table(show_header=False, box=None, padding=(0, 2))
-            table.add_column("Key",   style="cyan")
+            table = Table(title="C99 / ESP32 Code Emission", border_style="green" if not unsafe_skip_verify else "yellow")
+            table.add_column("Property", style="cyan")
             table.add_column("Value", style="white")
-            table.add_row("Version",  __version__)
-            table.add_row("Python",   sys.version.split()[0])
-            table.add_row("Platform", sys.platform)
-            import nithinlang
-            table.add_row("Install",  os.path.dirname(nithinlang.__file__))
+            table.add_row("Target Mode", "ESP32 / Arduino (int32_t / float)" if esp32 else "Standard C99 (int64_t / double)")
+            table.add_row("Functions Proved", str(proved_count))
+            table.add_row("Proof Time", proof_ms)
+            table.add_row("Output File", target_path)
             _console.print(table)
         else:
-            print(f"NithinLang v{__version__}")
-            print(f"Python: {sys.version.split()[0]}")
+            _print_success(f"Emitted {target_path} (proved: {proved_count}, proof time: {proof_ms})")
+        sys.exit(0)
 
+    # =======================================================================
+    # 1d. EMIT-WASM COMMAND (Zero-Dependency Verified WebAssembly)
+    # =======================================================================
+    @main.command("emit-wasm")
+    @click.argument("filepath", type=click.Path(exists=True))
+    @click.option("--out", "-o", "out_path", default=None, help="Output .wasm file path")
+    @click.option("--bitvec", type=click.Choice(["32", "64"]), default=None, help="Explicit BitVec verification & WASM width (32 or 64)")
+    @click.option("--i64", is_flag=True, help="Emit 64-bit i64 WebAssembly and verify with 64-bit BitVec")
+    @click.option("--unbounded-int", is_flag=True, help="Verify with unbounded Int instead of default 32/64-bit BitVec")
+    @click.option("--unsafe-skip-verify", is_flag=True, help="Bypass Truth Layer verification gate (unsafe)")
+    def cmd_emit_wasm(filepath: str, out_path: Optional[str], bitvec: Optional[str], i64: bool, unbounded_int: bool, unsafe_skip_verify: bool) -> None:
+        """Compile verified NithinLang functions into a standalone .wasm binary."""
+        _print_banner()
+        parser = NithinParser()
+        result = parser.parse_file(filepath)
+
+        if not result.success:
+            _print_error(f"Failed to parse '{filepath}':")
+            for err in result.errors:
+                _print_error(str(err))
+            sys.exit(1)
+
+        wasm_bits = 64 if (i64 or bitvec == "64") else 32
+        bv_width: Optional[int] = None if unbounded_int else (int(bitvec) if bitvec else wasm_bits)
+
+        report: Optional[VerificationReport] = None
+        if unsafe_skip_verify:
+            _print_warning("BYPASSING Truth Layer verification (--unsafe-skip-verify). Emitted WASM is unverified!")
+        else:
+            report = TruthVerifier().verify(result.translated_src, bitvec=bv_width)
+            if report.errors:
+                for err in report.errors:
+                    _print_error(err)
+                sys.exit(1)
+            if not report.passed:
+                _render_verification_report(filepath, report)
+                _print_error("WASM emission blocked: Truth Layer verification failed.")
+                sys.exit(1)
+
+        stem = os.path.splitext(filepath)[0]
+        target_path = out_path or f"{stem}.wasm"
+
+        try:
+            artifact = WasmEmitter().emit(
+                translated_src=result.translated_src,
+                report=report,
+                bitvec=bv_width,
+                wasm_bits=wasm_bits,
+                allow_unverified=unsafe_skip_verify,
+            )
+        except WasmEmissionError as exc:
+            _print_error(str(exc))
+            sys.exit(1)
+
+        with open(target_path, "wb") as fh:
+            fh.write(artifact.wasm_bytes)
+
+        sigs_str = ", ".join(
+            f"{s.name}({', '.join(s.param_types)}) -> {s.return_type}"
+            for s in artifact.signatures
+        )
+        proof_ms = f"{artifact.elapsed_ms:.2f} ms" if not unsafe_skip_verify else "SKIPPED"
+        if _RICH:
+            table = Table(title="WebAssembly 1.0 Binary Emission", border_style="green" if not unsafe_skip_verify else "yellow")
+            table.add_column("Property", style="cyan")
+            table.add_column("Value", style="white")
+            table.add_row("Output File", target_path)
+            table.add_row("Binary Size", f"{len(artifact.wasm_bytes)} bytes")
+            table.add_row("Proof Time", proof_ms)
+            table.add_row("Exported Functions", sigs_str or "(none)")
+            _console.print(table)
+        else:
+            _print_success(f"Emitted {target_path} ({len(artifact.wasm_bytes)} bytes): {sigs_str}")
+        sys.exit(0)
+
+    # =======================================================================
+    # 1e. HEAL COMMAND (Closed-Loop Self-Healing Verifier)
+    # =======================================================================
+    @main.command("heal")
+    @click.argument("filepath", type=click.Path(exists=True))
+    @click.option("--max-iters", default=4, show_default=True, help="Maximum repair iterations")
+    @click.option("--strategy", type=click.Choice(["contract", "code"]), default="contract", show_default=True, help="Synthesize requires contracts or defensive code guards")
+    @click.option("--llm", "use_llm", is_flag=True, help="Also consult local AI (AIEngine) if deterministic repair stalls")
+    @click.option("--write", is_flag=True, help="Write healed source back to file when PROVED")
+    @click.option("--bitvec", type=click.Choice(["32", "64"]), default=None, help="Verify using 32/64-bit signed BitVec mode")
+    def cmd_heal(filepath: str, max_iters: int, strategy: str, use_llm: bool, write: bool, bitvec: Optional[str]) -> None:
+        """Automatically repair failing contracts/code until Z3 reports ✓ PROVED."""
+        _print_banner()
+        with open(filepath, "r", encoding="utf-8") as fh:
+            raw_source = fh.read()
+
+        bv_width = int(bitvec) if bitvec else None
+        healer = TruthHealer(bitvec=bv_width)
+        res = healer.heal(
+            raw_source=raw_source,
+            max_iters=max_iters,
+            strategy=strategy,
+            use_llm=use_llm,
+            filepath=filepath,
+        )
+
+        if res.changes:
+            for ch in res.changes:
+                _print_info(ch)
+        if res.diff:
+            if _RICH:
+                _console.print(Panel(res.diff, title="Self-Healing Diff", border_style="cyan"))
+            else:
+                print(res.diff)
+
+        if res.report is not None and not res.report.errors:
+            _render_verification_report(filepath, res.report)
+
+        if res.healed:
+            _print_success(f"✓ PROVED after {res.iterations} healing iteration(s)!")
+            if write and res.healed_source != raw_source:
+                with open(filepath, "w", encoding="utf-8") as fh:
+                    fh.write(res.healed_source)
+                _print_success(f"Updated '{filepath}' with verified repair.")
+            sys.exit(0)
+
+        _print_error("Could not fully heal all verification failures within max-iters.")
+        sys.exit(1)
+
+    # =======================================================================
+    # 1f. PLAYGROUND COMMAND (Browser Proof & WASM IDE)
+    # =======================================================================
+    @main.command("playground")
+    @click.option("--port", default=8765, show_default=True, help="Local port for the playground server")
+    @click.option("--no-browser", is_flag=True, help="Do not automatically open a browser tab")
+    def cmd_playground(port: int, no_browser: bool) -> None:
+        """Launch the interactive local Proof & WebAssembly Playground."""
+        _print_banner()
+        serve_playground(port=port, open_browser=not no_browser)
+
+    # =======================================================================
+    # 2. BENCHMARK COMMAND
+    # =======================================================================
+    @main.command("bench")
+    @click.argument("filepath", type=click.Path(exists=True))
+    @click.option("--no-jit", is_flag=True, help="Disable JIT to compare speeds")
+    def cmd_bench(filepath: str, no_jit: bool) -> None:
+        """Run + display execution timing."""
+        _print_banner()
+        _print_info(f"Benchmarking '{filepath}' (JIT: {'OFF' if no_jit else 'ON'})...")
+        
+        start_time = time.perf_counter()
+        code = _execute_file(filepath, verbose=False, jit=not no_jit)
+        end_time = time.perf_counter()
+        
+        if code == 0:
+            elapsed = end_time - start_time
+            _print_success(f"Execution finished successfully.")
+            
+            if _RICH:
+                table = Table(title="Benchmark Results", border_style="cyan")
+                table.add_column("Metric", style="white")
+                table.add_column("Value", style="bold green")
+                table.add_row("Total Time", f"{elapsed:.4f} seconds")
+                table.add_row("Engine", "CPython" if no_jit else "LLVM + CPython")
+                _console.print(table)
+            else:
+                _print_info(f"Total Time: {elapsed:.4f} seconds")
+        else:
+            _print_error("Execution failed during benchmark.")
+
+    # =======================================================================
+    # 3. CHECK COMMAND
+    # =======================================================================
+    @main.command("check")
+    @click.argument("filepath", type=click.Path(exists=True))
+    def cmd_check(filepath: str) -> None:
+        """Syntax-check a .nl file without running it."""
+        _print_banner()
+        _print_info(f"Analyzing {filepath}...")
+        
+        parser = NithinParser()
+        result = parser.parse_file(filepath)
+        
+        if not result.success:
+            _print_error(f"Failed to parse {filepath}. Found {len(result.errors)} errors:")
+            for err in result.errors:
+                _print_error(str(err))
+            sys.exit(1)
+            
+        compiler = NithinCompiler()
+        syntax_errors = compiler.check_syntax(result.translated_src)
+        
+        if not syntax_errors:
+            _print_success(f"Perfect! No syntax errors found in '{filepath}'.")
+        else:
+            _print_error(f"Found {len(syntax_errors)} Python syntax errors after translation:")
+            for err in syntax_errors:
+                _print_error(err)
+            sys.exit(1)
+
+    # =======================================================================
+    # 4. INFO COMMAND
+    # =======================================================================
+    @main.command("info")
+    @click.argument("filepath", type=click.Path(exists=True))
+    def cmd_info(filepath: str) -> None:
+        """Show parse metadata and file stats."""
+        _print_banner()
+        parser = NithinParser()
+        
+        with open(filepath, "r", encoding="utf-8") as f:
+            raw_content = f.read()
+            
+        result = parser.parse_file(filepath)
+        
+        if not result.success:
+            _print_error("Cannot show info. File has parsing errors.")
+            return
+
+        if _RICH:
+            table = Table(title=f"File Info: {filepath}", border_style="magenta")
+            table.add_column("Property", style="cyan")
+            table.add_column("Value", style="white")
+            
+            table.add_row("Detected Language", f"[bold green]{result.lang_detected.upper()}[/bold green]")
+            table.add_row("Original Lines", str(len(raw_content.splitlines())))
+            table.add_row("Original Bytes", f"{len(raw_content)} B")
+            table.add_row("Translated Lines", str(len(result.translated_src.splitlines())))
+            table.add_row("Translation Success", "[bold green]True[/bold green]")
+            
+            _console.print(table)
+        else:
+            _print_info(f"File: {filepath}")
+            _print_info(f"Language: {result.lang_detected}")
+            _print_info(f"Original Lines: {len(raw_content.splitlines())}")
+
+    # =======================================================================
+    # 5. NEW COMMAND (Project Scaffolding)
+    # =======================================================================
+    @main.command("new")
+    @click.argument("project_name")
+    def cmd_new(project_name: str) -> None:
+        """Scaffold a new NithinLang project."""
+        _print_banner()
+        if os.path.exists(project_name):
+            _print_error(f"Directory '{project_name}' already exists.")
+            sys.exit(1)
+            
+        os.makedirs(project_name)
+        main_file = os.path.join(project_name, "main.nl")
+        readme_file = os.path.join(project_name, "README.md")
+        
+        # Write default main file
+        with open(main_file, "w", encoding="utf-8") as f:
+            f.write(textwrap.dedent("""\
+                nithin
+                lang+ english
+
+                # Welcome to your new NithinLang Project!
+                print("====================================")
+                print("🚀 NGI EMPIRE - Project Initialized")
+                print("====================================")
+
+                # Your logic goes here...
+                print("Hello World from NithinLang!")
+
+                end nithin
+            """))
+            
+        # Write default README
+        with open(readme_file, "w", encoding="utf-8") as f:
+            f.write(f"# {project_name}\n\nBuilt with NithinLang V{__version__} by NGI Empire.\n")
+
+        _print_success(f"Project '{project_name}' created successfully!")
+        _print_info(f"Next steps:")
+        _print_info(f"  cd {project_name}")
+        _print_info(f"  nithin run main.nl")
+
+    # =======================================================================
+    # 6. BUILD COMMAND (Windows EXE)
+    # =======================================================================
+    @main.command("build")
+    @click.argument("filepath", type=click.Path(exists=True))
+    def cmd_build(filepath: str) -> None:
+        """Compile a .nl file into a standalone .EXE executable."""
+        _print_banner()
+        _print_info(f"Initiating NGI Build System for: {filepath}")
+        _print_info("Bundling dependencies and assets for Windows EXE...")
+        
+        wrapper_name = "ngi_temp_wrapper.py"
+        try:
+            with open(wrapper_name, "w", encoding="utf-8") as f:
+                f.write(f"""
+import sys
+import os
+from nithinlang.parser import NithinParser
+from nithinlang.compiler import NithinCompiler
+
+def run_app():
+    # Handle PyInstaller temp paths
+    base_path = getattr(sys, '_MEIPASS', os.path.dirname(os.path.abspath(__file__)))
+    target_nl = os.path.join(base_path, "{filepath}")
+    
+    parser = NithinParser()
+    res = parser.parse_file(target_nl)
+    comp = NithinCompiler(jit_threshold=1)
+    comp.compile_and_run(res)
+
+if __name__ == "__main__":
+    run_app()
+                """)
+            
+            exe_name = os.path.splitext(os.path.basename(filepath))[0]
+            cmd = [
+                "pyinstaller", "--onefile", "--windowed",
+                "--name", exe_name,
+                "--add-data", f"{filepath}{';.' if platform.system() == 'Windows' else ':.'}",
+                wrapper_name
+            ]
+            
+            subprocess.check_call(cmd)
+            _print_success(f"SUCCESS! Standalone EXE created in 'dist/{exe_name}.exe'")
+            
+        except Exception as e:
+            _print_error(f"Build failed: {e}")
+            _print_info("Make sure you have pyinstaller installed: pip install pyinstaller")
+        finally:
+            if os.path.exists(wrapper_name):
+                os.remove(wrapper_name)
+
+    # =======================================================================
+    # 7. BUILD-APK COMMAND (Android App)
+    # =======================================================================
+    @main.command("build-apk")
+    @click.argument("filepath", type=click.Path(exists=True))
+    def cmd_build_apk(filepath: str) -> None:
+        """Compile a .nl file into an Android APK using Buildozer (Linux/WSL only)."""
+        _print_banner()
+        _print_info(f"Initiating NGI Android Build System for: {filepath}")
+
+        is_windows = platform.system() == "Windows"
+        is_wsl = "microsoft-standard" in platform.release().lower()
+
+        if is_windows and not is_wsl:
+            _print_error("Android APK building requires Linux or WSL (Windows Subsystem for Linux).")
+            _print_info("Please open your WSL terminal, run 'pip install buildozer', and try again.")
+            return
+
+        _print_info("Preparing Android wrapper...")
+        wrapper_name = "main.py"
+        try:
+            with open(wrapper_name, "w", encoding="utf-8") as f:
+                f.write(f"""
+import sys
+import os
+from nithinlang.parser import NithinParser
+from nithinlang.compiler import NithinCompiler
+
+def run_app():
+    target_nl = "{filepath}"
+    if not os.path.exists(target_nl):
+        print("Error: Target file not found.")
+        sys.exit(1)
+    parser = NithinParser()
+    res = parser.parse_file(target_nl)
+    comp = NithinCompiler(jit_threshold=1)
+    comp.compile_and_run(res)
+
+if __name__ == '__main__':
+    run_app()
+                """)
+
+            _print_info("Checking for buildozer...")
+            try:
+                subprocess.run(["buildozer", "--version"], check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            except (subprocess.CalledProcessError, FileNotFoundError):
+                _print_error("Buildozer not found! Please install it first: pip install buildozer")
+                _print_info("Note: Building APKs requires system dependencies like Cython, OpenJDK, and Android NDK.")
+                return
+
+            if not os.path.exists("buildozer.spec"):
+                _print_info("Initializing buildozer.spec...")
+                subprocess.run(["buildozer", "init"], check=True)
+                
+                with open("buildozer.spec", "r", encoding="utf-8") as f:
+                    spec_content = f.read()
+                
+                spec_content = spec_content.replace(
+                    "requirements = python3,kivy", 
+                    "requirements = python3,pygame-ce,nithinlang"
+                )
+                
+                with open("buildozer.spec", "w", encoding="utf-8") as f:
+                    f.write(spec_content)
+
+            _print_info("Building Android APK... This will take a while (10-20 mins on first run). Grab a coffee! ☕")
+            subprocess.run(["buildozer", "android", "debug"], check=True)
+            _print_success("SUCCESS! Android APK created successfully in the 'bin/' directory.")
+
+        except subprocess.CalledProcessError as e:
+            _print_error(f"Buildozer process failed with exit code: {e.returncode}")
+            _print_info("Check the buildozer logs above for missing dependencies (e.g., SDK/NDK).")
+        except Exception as e:
+            _print_error(f"Android Build failed: {e}")
+
+    # =======================================================================
+    # 8. LANGS COMMAND
+    # =======================================================================
     @main.command("langs")
     def cmd_langs() -> None:
-        """List all supported programming languages."""
+        """List supported languages."""
+        _print_banner()
         langs = list_languages()
         if _RICH:
-            table = Table(title="Supported Languages")
-            table.add_column("#",        style="dim", width=4)
-            table.add_column("Language", style="cyan bold")
-            table.add_column("Example Keyword (print)", style="yellow")
-            examples = {
-                "english": "print",
-                "telugu" : "raayi",
-                "hindi"  : "likho",
-            }
-            for i, lang in enumerate(langs, 1):
-                table.add_row(
-                    str(i),
-                    lang.capitalize(),
-                    examples.get(lang, "(see dicts/)"),
-                )
+            table = Table(title="Supported Languages", border_style="green")
+            table.add_column("Language Name", style="cyan", justify="center")
+            table.add_column("Status", style="bold green", justify="center")
+            
+            for lang in langs:
+                table.add_row(lang.capitalize(), "Active")
+                
             _console.print(table)
         else:
-            for lang in langs:
-                print(f"  {lang}")
+            _print_info(f"Supported Languages: {', '.join(langs)}")
 
-    @main.command("repl")
-    @click.option("--verbose", "-v", is_flag=True)
-    def cmd_repl(verbose: bool) -> None:
-        """Start the interactive NithinLang REPL."""
-        _run_repl(verbose=verbose)
-
+    # =======================================================================
+    # 9. AI-STATUS COMMAND
+    # =======================================================================
     @main.command("ai-status")
     def cmd_ai_status() -> None:
-        """Check local AI brain and N-Loader status."""
+        """Check AI Brain status."""
         _print_banner()
         if _NLOADER_AVAILABLE:
             loader = NLoader()
             status = loader.get_model_status()
+            
             if _RICH:
-                table = Table(title="NGI Zero-Cloud AI Engine Status", border_style="cyan")
-                table.add_column("Property", style="bold white")
-                table.add_column("Value", style="bold yellow")
-                for k, v in status.items():
-                    table.add_row(k.capitalize(), str(v))
+                table = Table(title="NGI Neural Net Status", border_style="cyan")
+                table.add_column("Component", style="white")
+                table.add_column("State", style="bold yellow")
+                
+                table.add_row("Brain Status", f"[bold {'green' if status['status'] == 'Ready' else 'red'}]{status['status']}[/]")
+                table.add_row("Model Path", status['path'])
+                table.add_row("Inference Engine", status['engine'])
                 _console.print(table)
             else:
-                print("NGI AI Engine Status:")
-                for k, v in status.items():
-                    print(f"  {k.capitalize()}: {v}")
+                _print_success(f"AI Brain Status: {status['status']}")
+                _print_info(f"Model Path: {status['path']}")
+                _print_info(f"Engine: {status['engine']}")
         else:
-            _print_error("N-Loader module is not available.")
+            _print_error("N-Loader not available. Ensure llama-cpp-python is installed.")
 
-else:
-    # ── Fallback: argparse-based CLI (when click is not installed) ─────────
+    # =======================================================================
+    # 10. REPL COMMAND (Interactive Shell)
+    # =======================================================================
+    @main.command("repl")
+    def cmd_repl() -> None:
+        """Start the interactive NithinLang shell."""
+        _print_banner()
+        _print_info("Starting NGI Interactive Shell (REPL)... Type 'exit()' to quit.")
+        
+        try:
+            import readline  # Provides history and advanced line editing on Unix
+        except ImportError:
+            pass
+            
+        print("\n[ NithinLang Shell Active ]")
+        
+        while True:
+            try:
+                line = input("nl> ")
+                if line.strip() in ("exit()", "quit()", "exit", "quit"):
+                    break
+                if not line.strip():
+                    continue
+                    
+                # Create a temporary file string representation
+                wrapper = f"nithin\nlang+ english\n{line}\nend nithin"
+                
+                parser = NithinParser()
+                # Hack to parse string directly for REPL
+                parser.src = wrapper
+                res = parser._parse()
+                
+                if res.success:
+                    compiler = NithinCompiler()
+                    compiler._compile_and_execute(res.translated_src)
+                else:
+                    for err in res.errors:
+                        _print_error(str(err))
+                        
+            except KeyboardInterrupt:
+                print("\nType 'exit()' to leave the console.")
+            except EOFError:
+                break
+            except Exception as e:
+                _print_error(str(e))
+                
+        _print_info("Shell closed.")
 
-    import argparse
+# ---------------------------------------------------------------------------
+# Execution Logic (Runner helper)
+# ---------------------------------------------------------------------------
 
-    def main() -> None:  # type: ignore[misc]
-        """Argparse fallback CLI for when click is not installed."""
-        parser_cli = argparse.ArgumentParser(
-            prog        = "nithin",
-            description = f"NithinLang v{__version__} — Multi-Lingual Ultra-Fast Programming Language",
+def _render_verification_report(filepath: str, report: VerificationReport) -> None:
+    """Display a formatted verification report table."""
+    if _RICH:
+        table = Table(
+            title=f"Truth Layer v1 Verification — {os.path.basename(filepath)}",
+            caption=f"Elapsed: {report.elapsed_ms:.2f} ms",
+            border_style="green" if report.passed else "red",
         )
-        parser_cli.add_argument("--version", action="version", version=f"NithinLang v{__version__}")
+        table.add_column("Function", style="cyan", no_wrap=True)
+        table.add_column("Line", justify="right", style="dim")
+        table.add_column("Obligations", justify="right", style="white")
+        table.add_column("Status", no_wrap=True)
+        table.add_column("Details / Counterexample", style="white")
 
-        sub = parser_cli.add_subparsers(dest="command")
-
-        # run
-        p_run = sub.add_parser("run",   help="Run a .nl file")
-        p_run.add_argument("filepath")
-        p_run.add_argument("--verbose", "-v", action="store_true")
-        p_run.add_argument("--no-jit",        action="store_true")
-
-        # check
-        p_chk = sub.add_parser("check", help="Syntax-check a .nl file")
-        p_chk.add_argument("filepath")
-
-        # new
-        p_new = sub.add_parser("new",   help="Scaffold a new project")
-        p_new.add_argument("project_name")
-
-        # info
-        p_inf = sub.add_parser("info",  help="Show file metadata")
-        p_inf.add_argument("filepath")
-
-        # bench
-        p_ben = sub.add_parser("bench", help="Benchmark a .nl file")
-        p_ben.add_argument("filepath")
-        p_ben.add_argument("--runs", "-n", type=int, default=1)
-
-        # langs
-        sub.add_parser("langs",   help="List supported languages")
-
-        # repl
-        sub.add_parser("repl",    help="Interactive REPL")
-
-        # ai-status
-        sub.add_parser("ai-status", help="Check local AI brain and N-Loader status")
-
-        args = parser_cli.parse_args()
-
-        if args.command == "run":
-            code = _execute_file(
-                args.filepath,
-                verbose = args.verbose,
-                jit     = not args.no_jit,
-            )
-            sys.exit(code)
-
-        elif args.command == "check":
-            code = _execute_file(args.filepath, dry_run=True)
-            sys.exit(code)
-
-        elif args.command == "new":
-            code = _scaffold_project(args.project_name)
-            sys.exit(code)
-
-        elif args.command == "info":
-            p    = NithinParser()
-            res  = p.parse_file(args.filepath)
-            print(f"Language: {res.language}")
-            print(f"Success:  {res.success}")
-            print(f"Keywords: {len(res.keyword_map)}")
-            if not res.success:
-                for err in res.errors:
-                    _print_error(str(err))
-                sys.exit(1)
-
-        elif args.command == "bench":
-            _execute_file(args.filepath, verbose=True)
-
-        elif args.command == "langs":
-            for lang in list_languages():
-                print(f"  {lang}")
-
-        elif args.command == "repl":
-            _run_repl()
-
-        elif args.command == "ai-status":
-            if _NLOADER_AVAILABLE:
-                loader = NLoader()
-                status = loader.get_model_status()
-                print("NGI AI Engine Status:")
-                for k, v in status.items():
-                    print(f"  {k.capitalize()}: {v}")
-            else:
-                print("N-Loader module not available.")
-
+        if not report.functions:
+            table.add_row("(top-level)", "-", "0", "[bold green]✓ PROVED[/bold green]", "No functions to verify")
         else:
-            _print_banner()
-            parser_cli.print_help()
+            for fn in report.functions:
+                if fn.status == "PROVED":
+                    status_str = "[bold green]✓ PROVED[/bold green]"
+                elif fn.status == "FAILED":
+                    status_str = "[bold red]✗ FAILED[/bold red]"
+                else:
+                    status_str = "[bold yellow]~ UNSUPPORTED[/bold yellow]"
+                table.add_row(
+                    fn.name,
+                    str(fn.line_no or "-"),
+                    str(fn.obligations_checked),
+                    status_str,
+                    fn.message,
+                )
+        _console.print(table)
+    else:
+        print(f"Verification Report for {filepath} ({report.elapsed_ms:.2f} ms):")
+        for fn in report.functions:
+            marker = "✓" if fn.status == "PROVED" else ("✗" if fn.status == "FAILED" else "~")
+            print(f"  {marker} {fn.name} (line {fn.line_no}): {fn.status} [{fn.obligations_checked}] — {fn.message}")
+
+
+def _extract_nl_function_snippet(raw_source: str, func_name: str) -> str:
+    """Extract a function definition block from raw .nl source for AI fix prompts."""
+    lines = raw_source.splitlines()
+    start_idx: Optional[int] = None
+    base_indent = 0
+    for idx, line in enumerate(lines):
+        stripped = line.lstrip()
+        if any(
+            stripped.startswith(f"{kw} {func_name}(")
+            for kw in ("def", "cheyyandi", "kaam")
+        ):
+            start_idx = idx
+            base_indent = len(line) - len(stripped)
+            break
+
+    if start_idx is None:
+        return raw_source
+
+    block = [lines[start_idx]]
+    for line in lines[start_idx + 1:]:
+        if not line.strip():
+            block.append(line)
+            continue
+        indent = len(line) - len(line.lstrip())
+        if indent <= base_indent:
+            break
+        block.append(line)
+    return "\n".join(block)
+
+
+def _suggest_ai_fixes(
+    filepath: str,
+    raw_source: str,
+    language: str,
+    report: VerificationReport,
+    write: bool = False,
+) -> None:
+    """Use local AIEngine (Ollama / llama.cpp / HF) to propose fixes for failed functions."""
+    import difflib
+    import warnings
+    from nithinlang.ai_engine import AIEngine
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        ai = AIEngine()
+
+    if ai._backend == "stub":
+        _print_warning(
+            "Local AI backend not running — skipping --fix suggestion. "
+            "Start Ollama (e.g., `ollama pull qwen2.5:1.5b`) and re-run `nithin verify --fix`."
+        )
+        return
+
+    updated_source = raw_source
+    for fn in report.functions:
+        if fn.status != "FAILED":
+            continue
+        snippet = _extract_nl_function_snippet(raw_source, fn.name)
+        prompt = (
+            f"You are fixing a NithinLang ({language}) function that failed Z3 formal verification.\n"
+            f"Failure: {fn.message}\n"
+            f"Counterexample: {fn.counterexample}\n\n"
+            f"Original function:\n```nithinlang\n{snippet}\n```\n\n"
+            f"Return ONLY the corrected NithinLang function code in {language} syntax (no markdown fences, no extra text)."
+        )
+        _print_info(f"Asking local AI ({ai._backend}) for a fix for '{fn.name}'...")
+        suggestion = ai.ai_adugu(prompt, max_tokens=256, temperature=0.2).strip()
+        if suggestion.startswith("[NithinLang Error]") or not suggestion:
+            _print_warning(f"Could not generate fix for '{fn.name}': {suggestion}")
+            continue
+
+        # Strip accidental markdown fences if model emitted them
+        if suggestion.startswith("```"):
+            lines = suggestion.splitlines()
+            if lines and lines[0].startswith("```"):
+                lines = lines[1:]
+            if lines and lines[-1].startswith("```"):
+                lines = lines[:-1]
+            suggestion = "\n".join(lines).strip()
+
+        diff = "\n".join(
+            difflib.unified_diff(
+                snippet.splitlines(),
+                suggestion.splitlines(),
+                fromfile=f"{filepath} ({fn.name})",
+                tofile=f"{filepath} ({fn.name} fixed)",
+                lineterm="",
+            )
+        )
+        if _RICH:
+            _console.print(Panel(diff or suggestion, title=f"AI Suggested Fix: {fn.name}", border_style="yellow"))
+        else:
+            print(f"\n--- AI Suggested Fix ({fn.name}) ---\n{diff or suggestion}\n")
+
+        if write and snippet in updated_source:
+            updated_source = updated_source.replace(snippet, suggestion, 1)
+
+    if write and updated_source != raw_source:
+        with open(filepath, "w", encoding="utf-8") as fh:
+            fh.write(updated_source)
+        _print_success(f"Applied AI-suggested fix to '{filepath}'. Re-run `nithin verify {filepath}` to confirm.")
+
+
+def _execute_file(
+    filepath: str,
+    verbose: bool = False,
+    jit: bool = True,
+    dry_run: bool = False,
+    verify: bool = False,
+    runtime_checks: bool = False,
+) -> int:
+    if not os.path.isfile(filepath):
+        if _RICH:
+            _print_error(f"File not found: {filepath}")
+        else:
+            print(f"Error: File not found: {filepath}")
+        return 1
+    
+    parser = NithinParser()
+    result = parser.parse_file(filepath)
+    
+    if not result.success:
+        for err in result.errors:
+            if _RICH:
+                _print_error(str(err))
+            else:
+                print(str(err))
+        return 1
+
+    if verify:
+        report = TruthVerifier().verify(result.translated_src)
+        if report.errors or not report.passed:
+            if report.errors:
+                for err in report.errors:
+                    _print_error(err)
+            else:
+                _render_verification_report(filepath, report)
+            _print_error("Execution blocked: Truth Layer verification failed.")
+            return 1
+        if verbose:
+            _print_success(f"Truth Layer verified in {report.elapsed_ms:.2f} ms.")
+        
+    compiler = NithinCompiler(
+        verbose=verbose,
+        jit_threshold=1 if jit else 999999,
+        verify=False,  # already verified above if requested
+        runtime_checks=runtime_checks,
+    )
+    res = compiler.compile_and_run(result)
+    if not res.success and res.errors:
+        for err in res.errors:
+            _print_error(err)
+    return 0 if res.success else 1
+
+if __name__ == "__main__":
+    if _CLICK:
+        main()
+    else:
+        print("Error: 'click' library is required to run NithinLang CLI.")
+        sys.exit(1)

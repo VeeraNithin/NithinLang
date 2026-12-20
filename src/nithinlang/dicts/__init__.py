@@ -47,7 +47,12 @@ def load_language(language: str) -> Dict[str, str]:
         )
 
     with open(dict_path, "r", encoding="utf-8") as fh:
-        data: Dict[str, str] = json.load(fh)
+        raw_data: Dict[str, str] = json.load(fh)
+
+    # Strip metadata keys (e.g., "_comment") so they aren't injected into parser regex
+    data: Dict[str, str] = {
+        k: v for k, v in raw_data.items() if not k.startswith("_")
+    }
 
     _CACHE[lang_key] = data
     return data

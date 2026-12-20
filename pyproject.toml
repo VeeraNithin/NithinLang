@@ -4,16 +4,17 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nithinlang"
-version = "1.5.0"
+version = "3.0.0"
 authors = [
   { name="Veera Nithin", email="nithinlang@opensource.dev" },
 ]
-description = "NithinLang V1.5: Zero-Cloud, Multi-Lingual, LLVM-Powered Programming Language."
+description = "NithinLang V3.0: Neuro-Symbolic Verified Compiler — Multi-Lingual, Z3 Formal Verification, Self-Healing, C99/ESP32 & WebAssembly Codegen."
 readme = "README.md"
+license = { text = "Apache-2.0" }
 requires-python = ">=3.9"
 classifiers = [
     "Programming Language :: Python :: 3",
-    "License :: OSI Approved :: MIT License",
+    "License :: OSI Approved :: Apache Software License",
     "Operating System :: OS Independent",
 ]
 dependencies = [
@@ -25,7 +26,8 @@ dependencies = [
     "requests>=2.31.0",
     "rich>=13.0.0",
     "click>=8.1.0",
-    "llama-cpp-python>=0.2.0"
+    "llama-cpp-python>=0.2.0",
+    "z3-solver>=4.12.0"
 ]
 
 [project.scripts]

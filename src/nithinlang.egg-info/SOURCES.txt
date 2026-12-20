@@ -5,13 +5,19 @@ pyproject.toml
 setup.py
 src/nithinlang/__init__.py
 src/nithinlang/ai_engine.py
+src/nithinlang/c_emitter.py
 src/nithinlang/cli.py
 src/nithinlang/compiler.py
 src/nithinlang/core_lib.py
 src/nithinlang/game_engine.py
+src/nithinlang/healer.py
 src/nithinlang/ml_ds_engine.py
 src/nithinlang/n_loader.py
 src/nithinlang/parser.py
+src/nithinlang/playground.py
+src/nithinlang/verifier.py
+src/nithinlang/wasm_emitter.py
+src/nithinlang/web_engine.py
 src/nithinlang.egg-info/PKG-INFO
 src/nithinlang.egg-info/SOURCES.txt
 src/nithinlang.egg-info/dependency_links.txt
@@ -22,3 +28,7 @@ src/nithinlang.egg-info/top_level.txt
 src/nithinlang/dicts/__init__.py
 src/nithinlang/dicts/hindi.json
 src/nithinlang/dicts/telugu.json
+tests/test_dicts_and_cli.py
+tests/test_truth_layer.py
+tests/test_v2_features.py
+tests/test_v3_features.py

@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+
+# Build and Distribution
+build/
+dist/
+*.egg-info/
+*.exe
+*.bin
+*.spec
+
+# NithinLang Models (Strictly No GitHub - Too Heavy)
+.nithinlang/models/
+*.gguf
+
+# Environments
+.venv/
+venv/
+ENV/
+
+# Testing & Caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# OS specific
+.DS_Store
+Thumbs.db
