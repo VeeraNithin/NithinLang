@@ -105,6 +105,7 @@ def handle_heal(payload: Dict[str, Any]) -> Dict[str, Any]:
         strategy=strategy,
         filepath="playground.nl",
     )
+    lang_parsed = NithinParser().parse(res.healed_source, filename="playground.nl")
     rep_dict = _serialize_report(res.report)
     return {
         "ok": True,
@@ -113,6 +114,7 @@ def handle_heal(payload: Dict[str, Any]) -> Dict[str, Any]:
         "healed_source": res.healed_source,
         "changes": res.changes,
         "diff": res.diff,
+        "language": lang_parsed.language,
         **rep_dict,
     }
 
@@ -159,6 +161,7 @@ def handle_emit_wasm(payload: Dict[str, Any]) -> Dict[str, Any]:
 
     return {
         "ok": True,
+        "language": parsed.language,
         "wasm_base64": base64.b64encode(wasm_art.wasm_bytes).decode("ascii"),
         "wasm_size": len(wasm_art.wasm_bytes),
         "signatures": [
@@ -180,7 +183,7 @@ _PLAYGROUND_HTML = r"""<!DOCTYPE html>
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>NithinLang v3.0 — Truth Layer &amp; WASM Playground</title>
+  <title>NithinLang v__NL_VERSION__ — Truth Layer &amp; WASM Playground</title>
   <style>
     :root {
       --bg: #0b0f17;
@@ -317,7 +320,7 @@ _PLAYGROUND_HTML = r"""<!DOCTYPE html>
 </head>
 <body>
 <header>
-  <div class="brand">NithinLang <span>v3.0.0</span> — Neuro-Symbolic Truth Layer &amp; WASM Playground</div>
+  <div class="brand">NithinLang <span>v__NL_VERSION__</span> — Neuro-Symbolic Truth Layer &amp; WASM Playground</div>
   <div class="toolbar">
     <select id="presetSelect" title="Load Example"></select>
     <select id="bitvecSelect" title="Bit-Vector Width">
@@ -381,13 +384,25 @@ async function loadExamples() {
   }
 }
 
+function detectLanguage(src) {
+  const m = String(src || '').match(/^\s*lang\+\s+(\w+)/im);
+  return m ? m[1].toLowerCase() : 'auto';
+}
+
+function updateLangBadge(lang) {
+  document.getElementById('langBadge').textContent = 'lang: ' + (lang && lang !== 'unknown' ? lang : detectLanguage(editor.value));
+}
+
+editor.addEventListener('input', () => updateLangBadge());
+
 presetSelect.addEventListener('change', () => {
   editor.value = presetSelect.value;
+  updateLangBadge();
   runVerify();
 });
 
 function renderReport(data) {
-  document.getElementById('langBadge').textContent = 'lang: ' + (data.language || '?');
+  updateLangBadge(data.language);
   document.getElementById('elapsedBadge').textContent = (data.elapsed_ms ?? 0).toFixed(2) + ' ms';
   const out = document.getElementById('verifyOut');
   if (data.errors && data.errors.length) {
@@ -518,7 +533,9 @@ class PlaygroundRequestHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:  # noqa: N802
         if self.path == "/" or self.path.startswith("/index.html"):
-            body = _PLAYGROUND_HTML.encode("utf-8")
+            from nithinlang import __version__
+            html = _PLAYGROUND_HTML.replace("__NL_VERSION__", __version__)
+            body = html.encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
