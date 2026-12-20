@@ -1,4 +1,9 @@
-# NithinLang v3.0.1 — The Neuro-Symbolic Verified Compiler
+# NithinLang v3.1.0 — The Neuro-Symbolic Verified Compiler
+
+[![PyPI version](https://img.shields.io/pypi/v/nithinlang.svg)](https://pypi.org/project/nithinlang/)
+[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+
+![NithinLang v3.1.0 Truth Layer & WASM Playground Demo](assets/nithinlang_v3_demo.gif)
 
 **Zero-Cloud, Multi-Lingual, Formally-Verified Programming Language with Z3 Truth Layer, Self-Healing Repair, C99/ESP32 & Pure-Python WebAssembly (`.wasm`) Codegen**
 
