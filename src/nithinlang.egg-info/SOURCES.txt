@@ -5,6 +5,7 @@ pyproject.toml
 setup.py
 src/nithinlang/__init__.py
 src/nithinlang/ai_engine.py
+src/nithinlang/ai_spec.py
 src/nithinlang/c_emitter.py
 src/nithinlang/cli.py
 src/nithinlang/compiler.py
@@ -28,6 +29,7 @@ src/nithinlang.egg-info/top_level.txt
 src/nithinlang/dicts/__init__.py
 src/nithinlang/dicts/hindi.json
 src/nithinlang/dicts/telugu.json
+tests/test_ai_spec_and_cli.py
 tests/test_dicts_and_cli.py
 tests/test_redteam_audit.py
 tests/test_truth_layer.py

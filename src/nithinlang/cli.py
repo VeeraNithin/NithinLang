@@ -13,6 +13,8 @@ Subcommands
   nithin emit-c     <file.nl>      Emit verified standalone C99 / ESP32 code
   nithin emit-wasm  <file.nl>      Compile verified code to WebAssembly (.wasm)
   nithin playground                Launch interactive browser Proof & WASM IDE
+  nithin ai-prompt                 Print universal AI system prompt for NithinLang
+  nithin init-ai                   Install SKILL.md and AGENTS.md into a workspace
   nithin build      <file.nl>      Build a standalone EXE (Windows)
   nithin build-apk <file.nl>       Build an Android APK (Requires Linux/WSL)
   nithin check     <file.nl>       Syntax-check without running
@@ -66,6 +68,7 @@ from nithinlang.c_emitter   import CEmitter, CEmissionError
 from nithinlang.wasm_emitter import WasmEmitter, WasmEmissionError
 from nithinlang.healer      import TruthHealer
 from nithinlang.playground  import serve_playground
+from nithinlang.ai_spec     import NITHINLANG_AI_PROMPT, install_ai_files
 from nithinlang.dicts       import list_languages
 
 try:
@@ -416,6 +419,30 @@ if _CLICK:
         """Launch the interactive local Proof & WebAssembly Playground."""
         _print_banner()
         serve_playground(port=port, open_browser=not no_browser)
+
+    # =======================================================================
+    # 1g. AI-PROMPT & INIT-AI COMMANDS (Universal AI Onboarding)
+    # =======================================================================
+    @main.command("ai-prompt")
+    @click.option("--copy", "copy_to_clip", is_flag=True, help="Copy the prompt to the system clipboard")
+    def cmd_ai_prompt(copy_to_clip: bool) -> None:
+        """Print the universal NithinLang AI reference prompt to stdout."""
+        click.echo(NITHINLANG_AI_PROMPT)
+        if copy_to_clip:
+            if _copy_text_to_clipboard(NITHINLANG_AI_PROMPT):
+                click.echo("✓ Copied NithinLang AI prompt to clipboard.", err=True)
+            else:
+                click.echo("! Could not access system clipboard; copy from stdout above.", err=True)
+
+    @main.command("init-ai")
+    @click.option("--dir", "target_dir", default=".", show_default=True, help="Target workspace directory")
+    def cmd_init_ai(target_dir: str) -> None:
+        """Install skills/nithinlang/SKILL.md and AGENTS.md into a workspace."""
+        _print_banner()
+        written = install_ai_files(target_dir, include_claude_and_llms=False)
+        _print_success(f"Initialized NithinLang AI discovery files in '{os.path.abspath(target_dir)}':")
+        for label, path in written.items():
+            _print_info(f"  {label}: {path}")
 
     # =======================================================================
     # 2. BENCHMARK COMMAND
@@ -781,6 +808,37 @@ if __name__ == '__main__':
 # ---------------------------------------------------------------------------
 # Execution Logic (Runner helper)
 # ---------------------------------------------------------------------------
+
+def _copy_text_to_clipboard(text: str) -> bool:
+    """Best-effort cross-platform clipboard copy without external dependencies."""
+    sys_name = platform.system()
+    try:
+        if sys_name == "Windows":
+            subprocess.run(["clip"], input=text.encode("utf-16-le"), check=True)
+            return True
+        if sys_name == "Darwin":
+            subprocess.run(["pbcopy"], input=text.encode("utf-8"), check=True)
+            return True
+        for cmd in (["xclip", "-selection", "clipboard"], ["xsel", "--clipboard", "--input"], ["wl-copy"]):
+            try:
+                subprocess.run(cmd, input=text.encode("utf-8"), check=True)
+                return True
+            except FileNotFoundError:
+                continue
+    except Exception:
+        pass
+    try:
+        import tkinter as tk
+        root = tk.Tk()
+        root.withdraw()
+        root.clipboard_clear()
+        root.clipboard_append(text)
+        root.update()
+        root.destroy()
+        return True
+    except Exception:
+        return False
+
 
 def _render_verification_report(filepath: str, report: VerificationReport) -> None:
     """Display a formatted verification report table."""

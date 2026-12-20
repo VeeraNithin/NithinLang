@@ -17,7 +17,7 @@ def read_long_description():
 
 setup(
     name="nithinlang",
-    version="3.0.1",
+    version="3.1.0",
     author="Veera Nithin (NGI Empire)",
     author_email="nithinlang@opensource.dev",
     license="Apache-2.0",

@@ -1,6 +1,6 @@
 Metadata-Version: 2.4
 Name: nithinlang
-Version: 3.0.1
+Version: 3.1.0
 Summary: NithinLang V3.0: Neuro-Symbolic Verified Compiler — Multi-Lingual, Z3 Formal Verification, Self-Healing, C99/ESP32 & WebAssembly Codegen.
 Home-page: https://github.com/VeeraNithin/NithinLang
 Author: Veera Nithin (NGI Empire)

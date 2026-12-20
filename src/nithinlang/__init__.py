@@ -22,7 +22,7 @@ Usage:
 
 from __future__ import annotations
 
-__version__      = "3.0.1"
+__version__      = "3.1.0"
 __author__       = "NithinLang Contributors"
 __license__      = "Apache-2.0"
 __description__  = (
@@ -42,6 +42,7 @@ from nithinlang.wasm_emitter import (
     WasmFunctionSignature,
 )
 from nithinlang.healer       import TruthHealer, HealResult
+from nithinlang.ai_spec      import NITHINLANG_AI_PROMPT
 from nithinlang.verifier     import (
     TruthVerifier,
     VerificationReport,
@@ -65,6 +66,7 @@ __all__ = [
     "WasmFunctionSignature",
     "TruthHealer",
     "HealResult",
+    "NITHINLANG_AI_PROMPT",
     "TruthVerifier",
     "VerificationReport",
     "FunctionVerificationResult",
