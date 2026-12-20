@@ -1,7 +1,12 @@
 # NithinLang v3.1.0 — The Neuro-Symbolic Verified Compiler
 
-[![PyPI version](https://img.shields.io/pypi/v/nithinlang.svg)](https://pypi.org/project/nithinlang/)
+[![PyPI version](https://img.shields.io/pypi/v/nithinlang.svg)](https://pypi.org/project/nithinlang/3.1.0/)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+
+### Watch the 76s Launch Demo
+
+- **Full 1080p Narrated Demo**: [assets/nithinlang_v3_demo.mp4](assets/nithinlang_v3_demo.mp4) · [GitHub Release v3.1.0](https://github.com/VeeraNithin/NithinLang/releases/tag/v3.1.0)
+- **PyPI v3.1.0**: https://pypi.org/project/nithinlang/3.1.0/
 
 ![NithinLang v3.1.0 Truth Layer & WASM Playground Demo](assets/nithinlang_v3_demo.gif)
 
